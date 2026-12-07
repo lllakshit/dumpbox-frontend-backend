@@ -47,5 +47,6 @@ export const Icon = {
   mail: (p: SVGProps<SVGSVGElement>) => <I {...p}><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></I>,
   dot: (p: SVGProps<SVGSVGElement>) => <I {...p}><circle cx="12" cy="12" r="4" /></I>,
   external: (p: SVGProps<SVGSVGElement>) => <I {...p}><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6" /></I>,
+  briefcase: (p: SVGProps<SVGSVGElement>) => <I {...p}><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 12h18" /></I>,
   back: (p: SVGProps<SVGSVGElement>) => <I {...p}><path d="M15 5 8 12l7 7" /></I>,
 }

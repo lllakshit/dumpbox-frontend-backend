@@ -385,6 +385,68 @@ export const openapi = {
       },
       delete: { tags: ["Email"], summary: "Delete from DumpBox for good (it is not imported again; Gmail is not changed)", parameters: [idParam()], responses: { 204: { description: "Deleted" }, ...errors } },
     },
+    "/v1/tracker/schema": {
+      get: { tags: ["Applications"], summary: "The job-search sheet's tabs, columns, dropdowns and date columns", responses: { 200: json({ type: "object" }), ...errors } },
+    },
+    "/v1/tracker/rows": {
+      get: {
+        tags: ["Applications"],
+        summary: "Rows of one tab (newest ID first), or follow-ups due (`due=1`, any tab)",
+        parameters: [
+          { name: "tab", in: "query", schema: { enum: ["ai", "contract", "startup", "cold", "manual"] } },
+          { name: "status", in: "query", schema: { type: "string" } },
+          { name: "q", in: "query", schema: { type: "string" } },
+          { name: "due", in: "query", schema: { enum: ["1"] } },
+          { name: "today", in: "query", schema: { type: "string", format: "date" } },
+        ],
+        responses: { 200: json({ type: "object", properties: { rows: { type: "array", items: { type: "object" } }, today: { type: "string" } } }), ...errors },
+      },
+      post: {
+        tags: ["Applications"],
+        summary: "Add an opportunity (next ID, first status; same link or company + role updates that row instead); it then goes to the sheet",
+        requestBody: body({ type: "object", required: ["tab", "data"], properties: { tab: { type: "string" }, data: { type: "object", additionalProperties: { type: "string" } } } }),
+        responses: { 201: json({ type: "object" }), 200: json({ type: "object" }), ...errors },
+      },
+    },
+    "/v1/tracker/rows/{id}": {
+      get: { tags: ["Applications"], summary: "One row", parameters: [idParam()], responses: { 200: json({ type: "object" }), ...errors } },
+      patch: {
+        tags: ["Applications"],
+        summary: "Change some columns (sheet dropdown values, DD-MMM-YYYY dates); refused with 409 if `base_version` is stale",
+        parameters: [idParam()],
+        requestBody: body({ type: "object", required: ["data"], properties: { data: { type: "object", additionalProperties: { type: "string" } }, base_version: { type: "integer" } } }),
+        responses: { 200: json({ type: "object" }), ...errors },
+      },
+    },
+    "/v1/tracker/summary": {
+      get: { tags: ["Applications"], summary: "Counts per tab and status, follow-ups due, rows waiting for the sheet, last sheet sync", parameters: [{ name: "today", in: "query", schema: { type: "string", format: "date" } }], responses: { 200: json({ type: "object" }), ...errors } },
+    },
+    "/v1/tracker/sync-keys": {
+      get: { tags: ["Applications"], summary: "Sync keys for the sheet script (labels and dates, not the keys)", responses: { 200: json({ type: "object" }), ...errors } },
+      post: { tags: ["Applications"], summary: "Make a sync key (shown once; at most 5)", requestBody: body({ type: "object", properties: { label: { type: "string" } } }), responses: { 201: json({ type: "object" }), ...errors } },
+      delete: { tags: ["Applications"], summary: "Turn one key off (`?id=`), or all", parameters: [{ name: "id", in: "query", schema: { type: "string", format: "uuid" } }], responses: { 204: { description: "Off" }, ...errors } },
+    },
+    "/v1/tracker/sync/push": {
+      post: {
+        tags: ["Applications"],
+        summary: "Sheet script: send rows (`Authorization: Bearer <sync key>`); `all_ids` on a full sync's last batch hides rows deleted in the sheet",
+        security: [],
+        requestBody: body({ type: "object", required: ["tab", "rows"], properties: { tab: { type: "string" }, rows: { type: "array", items: { type: "object" } }, all_ids: { type: "array", items: { type: "string" } } } }),
+        responses: { 200: json({ type: "object" }), ...errors },
+      },
+    },
+    "/v1/tracker/sync/pull": {
+      get: { tags: ["Applications"], summary: "Sheet script: rows changed in DumpBox the sheet does not have yet, each with `base` (the last agreed copy), plus `max_ids` per tab", security: [], responses: { 200: json({ type: "object" }), ...errors } },
+    },
+    "/v1/tracker/sync/ack": {
+      post: {
+        tags: ["Applications"],
+        summary: "Sheet script: these rows were written (with the ID and sheet row they got; `merged` when folded into a row the sheet already had)",
+        security: [],
+        requestBody: body({ type: "object", required: ["items"], properties: { items: { type: "array", items: { type: "object" } } } }),
+        responses: { 200: json({ type: "object" }), ...errors },
+      },
+    },
     "/v1/collections": {
       get: {
         tags: ["Organize"],
