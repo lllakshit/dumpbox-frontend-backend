@@ -3,7 +3,7 @@
 import { useCallback, useState, type ReactNode } from "react"
 import { api, ApiFailure, call, uploadFile } from "@/lib/client/api"
 import { failText, hqApi, useLoad } from "@/lib/client/hq"
-import { optionLabel, RESOURCES, type Field, type HqActivity, type HqRecord, type Resource, type ResourceKey } from "@/lib/hq/schema"
+import { optionLabel, RESOURCES, TASK_STATUSES, type Field, type HqActivity, type HqRecord, type Resource, type ResourceKey } from "@/lib/hq/schema"
 import type { Item } from "@/lib/client/types"
 import { Button, Modal } from "../app/ui"
 import { Icon } from "../app/icons"
@@ -85,6 +85,8 @@ export function RecordList({ resource, startupId, boardBy, extraFilter, summary 
       summaryText(r, x),
       resource === "projects" && Number(x.tasks_total) ? `${x.tasks_done}/${x.tasks_total} tasks done` : "",
       resource === "startups" ? `${x.open_tasks ?? 0} open tasks · ${x.open_projects ?? 0} open projects` : "",
+      resource === "startups" && x.next_milestone ? `Next: ${(x.next_milestone as { title: string; due_on: string }).title} (${dateText((x.next_milestone as { due_on: string }).due_on)})` : "",
+      resource === "startups" && x.last_activity_at ? `Last activity ${dateTimeText(x.last_activity_at)}` : "",
       resource === "metrics" ? latestText(x) : "",
     ]
       .filter(Boolean)
@@ -93,7 +95,7 @@ export function RecordList({ resource, startupId, boardBy, extraFilter, summary 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <input aria-label={`Filter ${r.plural.toLowerCase()}`} value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Filter ${r.plural.toLowerCase()}`} className={`${small} min-w-0 flex-1 sm:max-w-60`} />
+        <input aria-label={`Filter ${r.plural.toLowerCase()}`} value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Filter ${r.plural.toLowerCase()}`} className={`${small} min-w-36 flex-1 sm:max-w-60`} />
         {statusField?.options ? <FilterSelect f={statusField} value={status} onChange={setStatus} /> : null}
         {extraField?.options ? <FilterSelect f={extraField} value={extra} onChange={setExtra} /> : null}
         {boardField && !deleted ? <Segmented label="View" value={view} onChange={setView} options={[["list", "List"], ["board", "Board"]]} /> : null}
@@ -143,12 +145,17 @@ export function RecordList({ resource, startupId, boardBy, extraFilter, summary 
                 <ul className={`${card} divide-y divide-line`}>
                   {rows.map((x) => (
                     <li key={x.id} className="flex items-center gap-2 px-3 py-2">
+                      {resource === "startups" ? <Logo startup={x} /> : null}
                       <button type="button" onClick={() => (deleted ? undefined : openRow(x))} disabled={deleted} className="min-w-0 flex-1 text-left">
                         <span className={`block truncate text-sm font-medium ${deleted ? "text-ink-3" : "hover:text-accent"}`}>{nameOf(r, x)}</span>
-                        <span className="block truncate text-xs text-ink-3">{meta(x)}</span>
+                        {resource === "startups" && x.description ? <span className="block truncate text-xs text-ink-2">{String(x.description)}</span> : null}
+                        <span className={`block text-xs text-ink-3 ${resource === "startups" ? "" : "truncate"}`}>{meta(x)}</span>
                       </button>
-                      {resource === "startups" ? <Chip>{valueText(r.fields.find((f) => f.key === "stage"), x)}</Chip> : null}
-                      {statusField && x[statusField.key] ? <Chip tone={toneOf(x[statusField.key])}>{valueText(statusField, x)}</Chip> : null}
+                      {/* Stacked on a phone, so two chips do not squeeze the text beside them. */}
+                      <span className="flex shrink-0 flex-col items-end gap-1 empty:hidden sm:flex-row sm:items-center sm:gap-2">
+                        {resource === "startups" ? <Chip>{valueText(r.fields.find((f) => f.key === "stage"), x)}</Chip> : null}
+                        {statusField && x[statusField.key] ? <Chip tone={toneOf(x[statusField.key])}>{valueText(statusField, x)}</Chip> : null}
+                      </span>
                       {deleted ? (
                         <Button onClick={() => change(x, { deleted: false }, `${r.label} restored`)}>
                           <Icon.restore /> Restore
@@ -165,6 +172,25 @@ export function RecordList({ resource, startupId, boardBy, extraFilter, summary 
     </div>
   )
 }
+
+/** The startup's picture, or its first letter. */
+function Logo({ startup }: { startup: HqRecord }) {
+  const id = startup.logo_item_id as string | null
+  const url = useImageUrl(id)
+  // eslint-disable-next-line @next/next/no-img-element -- a signed, short-lived address
+  if (url.data) return <img src={url.data} alt="" className="h-9 w-9 shrink-0 rounded-lg border border-line object-cover" />
+  return (
+    <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-panel-2 text-sm font-semibold text-ink-2">
+      {String(startup.name).trim().charAt(0).toUpperCase()}
+    </span>
+  )
+}
+
+const useImageUrl = (itemId: string | null) =>
+  useLoad(itemId ? `image:${itemId}` : null, async () => {
+    const { item } = await call<{ item: Item }>("GET", `/v1/items/${itemId}`)
+    return item.files?.[0] ? (await api.fileUrls(item.files[0].id)).view_url : null
+  })
 
 function FilterSelect({ f, value, onChange }: { f: Field; value: string; onChange: (v: string) => void }) {
   return (
@@ -213,12 +239,15 @@ function toApi(f: Field, v: string): unknown {
   return v
 }
 
+/** "Today" and "now" by this device's clock: left to the database they would be UTC, which is yesterday before 05:30 IST. */
+const nowFor = (f: Field) => (!f.notNull ? "" : f.type === "datetime" ? localDateTime(new Date().toISOString()) : f.type === "date" ? localDateTime(new Date().toISOString()).slice(0, 10) : "")
+
 const initialValues = (r: Resource, record: HqRecord | null, preset: Record<string, unknown> = {}): Values =>
   Object.fromEntries(
     r.fields.map((f) => {
       if (record) return [f.key, toInput(f, record[f.key])]
       if (preset[f.key] !== undefined) return [f.key, toInput(f, preset[f.key])]
-      return [f.key, f.default ?? ""]
+      return [f.key, f.default ?? nowFor(f)]
     }),
   )
 
@@ -267,6 +296,8 @@ function RecordForm({ target, record, onReload, onClose }: { target: RecordTarge
       if (key === "startup_id") for (const f of r.fields) if (f.type === "ref" && f.key !== "startup_id") next[f.key] = ""
       return next
     })
+
+  const dirty = Boolean(record) && r.fields.some((f) => !f.fixed && values[f.key] !== toInput(f, record![f.key]))
 
   async function save() {
     const missing = r.fields.find((f) => f.required && !values[f.key]?.trim())
@@ -347,6 +378,7 @@ function RecordForm({ target, record, onReload, onClose }: { target: RecordTarge
             </div>
           ))}
         </div>
+        {record ? <p className="text-xs text-ink-3">Added {dateTimeText(record.created_at)}</p> : null}
         {refs.error ? <p className="text-sm text-danger">{refs.error}</p> : null}
         {error ? (
           <div className="flex flex-wrap items-center gap-2 text-sm text-danger" role="alert">
@@ -379,7 +411,7 @@ function RecordForm({ target, record, onReload, onClose }: { target: RecordTarge
           </div>
         </div>
       </form>
-      {record ? <Extras resource={target.key} record={record} onClose={onClose} /> : null}
+      {record ? <Extras resource={target.key} record={record} dirty={dirty} onClose={onClose} /> : null}
     </div>
   )
 }
@@ -416,8 +448,9 @@ function Input({ f, value, onChange, locked, refs, selfId }: { f: Field; value: 
     )
   }
   const type = f.type === "date" ? "date" : f.type === "datetime" ? "datetime-local" : f.type === "number" || f.type === "integer" ? "number" : f.type === "url" ? "url" : "text"
-  return (
+  const input = (
     <input
+      list={f.suggestions ? `${id}-list` : undefined}
       id={id}
       type={type}
       value={value}
@@ -431,16 +464,24 @@ function Input({ f, value, onChange, locked, refs, selfId }: { f: Field; value: 
       disabled={locked}
     />
   )
+  if (!f.suggestions) return input
+  return (
+    <>
+      {input}
+      <datalist id={`${id}-list`}>
+        {f.suggestions.map((v) => (
+          <option key={v} value={v} />
+        ))}
+      </datalist>
+    </>
+  )
 }
 
 /** The logo is an image capture; the record keeps which one. */
 function ImageInput({ id, value, onChange }: { id: string; value: string; onChange: (v: string) => void }) {
   const hq = useHq()
   const [busy, setBusy] = useState(false)
-  const preview = useLoad(value ? `image:${value}` : null, async () => {
-    const { item } = await call<{ item: Item }>("GET", `/v1/items/${value}`)
-    return item.files?.[0] ? (await api.fileUrls(item.files[0].id)).view_url : null
-  })
+  const preview = useImageUrl(value || null)
   async function upload(file: File) {
     setBusy(true)
     try {
@@ -466,7 +507,61 @@ function ImageInput({ id, value, onChange }: { id: string; value: string; onChan
 
 // ---------------------------------------------------------------------------- what hangs off a record
 
-function Extras({ resource, record, onClose }: { resource: ResourceKey; record: HqRecord; onClose: () => void }) {
+/** What else points at this record, or what it points at: [heading, type, the field that filters it]. */
+const RELATED: Partial<Record<ResourceKey, [string, ResourceKey, "project_id" | "customer_id"][]>> = {
+  projects: [
+    ["Milestones", "milestones", "project_id"],
+    ["Experiments", "experiments", "project_id"],
+    ["Decisions", "decisions", "project_id"],
+  ],
+  customers: [
+    ["Opportunities", "opportunities", "customer_id"],
+    ["Money", "finance", "customer_id"],
+  ],
+}
+
+function Related({ resource, record, startupId, dirty }: { resource: ResourceKey; record: HqRecord; startupId: string; dirty: boolean }) {
+  const hq = useHq()
+  const state = useLoad(
+    `related:${resource}:${record.id}`,
+    async () => {
+      const groups: { title: string; key: ResourceKey; rows: HqRecord[] }[] = []
+      for (const [title, key, by] of RELATED[resource] ?? []) groups.push({ title, key, rows: await hqApi.list(key, { [by]: record.id }) })
+      // The other direction: things this record names, and things that name it without a filter of their own.
+      const named = async (title: string, key: ResourceKey, keep: (x: HqRecord) => boolean) =>
+        groups.push({ title, key, rows: (await hqApi.list(key, { startup_id: startupId })).filter(keep) })
+      if (record.project_id) await named("Project", "projects", (x) => x.id === record.project_id)
+      if (resource !== "customers" && record.customer_id) await named("Customer", "customers", (x) => x.id === record.customer_id)
+      if (record.experiment_id) await named("Evidence from", "experiments", (x) => x.id === record.experiment_id)
+      if (record.opportunity_id) await named("Opportunity", "opportunities", (x) => x.id === record.opportunity_id)
+      if (resource === "experiments") await named("Decisions", "decisions", (x) => x.experiment_id === record.id)
+      if (resource === "opportunities") await named("Money", "finance", (x) => x.opportunity_id === record.id)
+      return groups.filter((g) => g.rows.length)
+    },
+    hq.rev,
+  )
+  // Opening another record closes this one, so unsaved typing is saved or dropped first, on purpose.
+  const open = (key: ResourceKey, id: string) => (dirty ? hq.notify("Save or cancel your changes first", "error") : hq.open({ key, id }))
+  if (!state.data?.length) return state.error ? <p className="text-sm text-danger">{state.error}</p> : null
+  return (
+    <Block title="Connected">
+      <ul className={`${card} divide-y divide-line`}>
+        {state.data.flatMap((g) =>
+          g.rows.map((x) => (
+            <li key={`${g.title}:${x.id}`}>
+              <button type="button" onClick={() => open(g.key, x.id)} className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-panel-2">
+                <Chip>{g.title}</Chip>
+                <span className="min-w-0 flex-1 truncate text-sm">{nameOf(RESOURCES[g.key], x)}</span>
+              </button>
+            </li>
+          )),
+        )}
+      </ul>
+    </Block>
+  )
+}
+
+function Extras({ resource, record, dirty, onClose }: { resource: ResourceKey; record: HqRecord; dirty: boolean; onClose: () => void }) {
   const hq = useHq()
   const startupId = resource === "startups" ? record.id : record.startup_id!
   const linkKey: Partial<Record<ResourceKey, keyof LinkTarget>> = { projects: "project_id", customers: "customer_id", experiments: "experiment_id", decisions: "decision_id", finance: "finance_id" }
@@ -487,18 +582,37 @@ function Extras({ resource, record, onClose }: { resource: ResourceKey; record: 
             </Button>
           }
         >
-          <p className="text-xs text-ink-3">Tasks of this project are on the Tasks tab of the startup, and in your normal Tasks and Calendar.</p>
+          <ProjectTasks projectId={record.id} />
+          <p className="text-xs text-ink-3">These are also on the startup’s Tasks tab and in your normal Tasks and Calendar.</p>
         </Block>
       ) : null}
       {resource === "customers" ? <Conversations customerId={record.id} /> : null}
       {resource === "metrics" ? <Readings metric={record} /> : null}
+      {resource !== "startups" ? <Related resource={resource} record={record} startupId={startupId} dirty={dirty} /> : null}
       {key ? (
-        <Block title="Documents">
+        <Block title={resource === "experiments" ? "Evidence" : "Documents"}>
           <Captures startupId={startupId} target={{ [key]: record.id }} embedded />
         </Block>
       ) : null}
       <History startupId={startupId} entity={ENTITY[resource]} entityId={record.id} />
     </div>
+  )
+}
+
+function ProjectTasks({ projectId }: { projectId: string }) {
+  const hq = useHq()
+  const tasks = hq.planner.entries.filter((e) => e.kind === "task" && e.project_id === projectId)
+  if (!tasks.length) return null
+  return (
+    <ul className={`${card} max-h-60 divide-y divide-line overflow-y-auto`}>
+      {tasks.map((e) => (
+        <li key={e.id} className="flex items-center gap-2 px-3 py-1.5">
+          <input type="checkbox" aria-label={`Done: ${e.title}`} checked={Boolean(e.completed_at)} onChange={() => void hq.planner.update(e, { completed: !e.completed_at }).then(hq.changed)} />
+          <span className={`min-w-0 flex-1 truncate text-sm ${e.completed_at ? "text-ink-3 line-through" : ""}`}>{e.title}</span>
+          <Chip tone={toneOf(e.work_status)}>{optionLabel(TASK_STATUSES, e.work_status)}</Chip>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -563,8 +677,9 @@ function Entries({ resource, parent, title, addLabel, order, unit }: { resource:
   const hq = useHq()
   const r = RESOURCES[resource]
   const fields = r.fields.filter((f) => !f.fixed)
-  const state = useLoad(`entries:${resource}:${Object.values(parent)[0]}`, () => hqApi.list(resource, parent))
-  const [editing, setEditing] = useState<{ id: string | null; values: Values; version?: number } | null>(null)
+  const [deleted, setDeleted] = useState(false)
+  const state = useLoad(`entries:${resource}:${Object.values(parent)[0]}:${deleted}`, () => hqApi.list(resource, { ...parent, deleted: deleted ? "1" : undefined }))
+  const [editing, setEditing] = useState<{ id: string | null; newId: string; values: Values; version?: number } | null>(null)
   const [confirm, setConfirm] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -572,12 +687,10 @@ function Entries({ resource, parent, title, addLabel, order, unit }: { resource:
   const start = useCallback(
     (row?: HqRecord) => {
       setError(null)
-      const values = initialValues(r, row ?? null)
-      if (!row && resource === "interactions") values.happened_at = localDateTime(new Date().toISOString())
-      if (!row && resource === "metric-values") values.recorded_on = localDateTime(new Date().toISOString()).slice(0, 10)
-      setEditing({ id: row?.id ?? null, values, version: row?.version })
+      // The id of a new entry is fixed here, so pressing Save again after a lost reply cannot make two.
+      setEditing({ id: row?.id ?? null, newId: crypto.randomUUID(), values: initialValues(r, row ?? null), version: row?.version })
     },
-    [r, resource],
+    [r],
   )
 
   async function save() {
@@ -591,7 +704,7 @@ function Entries({ resource, parent, title, addLabel, order, unit }: { resource:
       const body: Record<string, unknown> = {}
       for (const f of fields) body[f.key] = toApi(f, editing!.values[f.key] ?? "")
       if (editing!.id) await hqApi.update(resource, editing!.id, { ...body, base_version: editing!.version })
-      else await hqApi.create(resource, { ...body, ...parent })
+      else await hqApi.create(resource, { id: editing!.newId, ...body, ...parent })
       setEditing(null)
       state.reload()
       hq.changed()
@@ -605,6 +718,16 @@ function Entries({ resource, parent, title, addLabel, order, unit }: { resource:
     setConfirm(null)
     try {
       await hqApi.remove(resource, id)
+      state.reload()
+      hq.changed()
+    } catch (e) {
+      hq.notify(failText(e), "error")
+    }
+  }
+
+  async function restore(id: string) {
+    try {
+      await hqApi.update(resource, id, { deleted: false })
       state.reload()
       hq.changed()
     } catch (e) {
@@ -642,9 +765,29 @@ function Entries({ resource, parent, title, addLabel, order, unit }: { resource:
           </div>
         </form>
       ) : null}
+      <label className="inline-flex items-center gap-1.5 text-xs text-ink-3">
+        <input type="checkbox" checked={deleted} onChange={(e) => setDeleted(e.target.checked)} /> Deleted
+      </label>
       <Async state={state}>
         {(rows) =>
-          rows.length ? (
+          deleted ? (
+            rows.length ? (
+              <ul className={`${card} divide-y divide-line`}>
+                {sorted(rows).map((x) => (
+                  <li key={x.id} className="flex items-center gap-2 px-3 py-2">
+                    <span className="min-w-0 flex-1 truncate text-sm text-ink-3">{nameOf(r, x)}</span>
+                    <Button onClick={() => restore(x.id)}>
+                      <Icon.restore /> Restore
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-ink-3">Nothing deleted.</p>
+            )
+          ) : rows.length ? (
+            <>
+            {resource === "metric-values" ? <Trend rows={rows} /> : null}
             <ul className={`${card} divide-y divide-line`}>
               {sorted(rows).map((x) => (
                 <li key={x.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
@@ -668,11 +811,26 @@ function Entries({ resource, parent, title, addLabel, order, unit }: { resource:
                 </li>
               ))}
             </ul>
+            </>
           ) : (
             <p className="text-sm text-ink-3">None yet.</p>
           )
         }
       </Async>
     </Block>
+  )
+}
+
+/** The readings as one line, oldest on the left. */
+function Trend({ rows }: { rows: HqRecord[] }) {
+  const points = [...rows].sort((a, b) => String(a.recorded_on).localeCompare(String(b.recorded_on)) || String(a.created_at).localeCompare(String(b.created_at))).map((x) => Number(x.value))
+  if (points.length < 2) return null
+  const low = Math.min(...points)
+  const span = Math.max(...points) - low || 1
+  const line = points.map((v, i) => `${(i / (points.length - 1)) * 300},${44 - ((v - low) / span) * 40}`).join(" ")
+  return (
+    <svg viewBox="0 0 300 48" preserveAspectRatio="none" className="h-12 w-full text-accent" role="img" aria-label={`Trend from ${numberText(points[0])} to ${numberText(points[points.length - 1])}`}>
+      <polyline points={line} fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+    </svg>
   )
 }

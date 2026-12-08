@@ -15,7 +15,7 @@ import { History, RecordDialog, RecordList } from "./records"
 import { Captures } from "./documents"
 import { HqTasks } from "./tasks"
 import { Overview, StartupHome } from "./overview"
-import { ExperimentSummary, MoneySummary, OpportunitySummary, PipelineSummary, Timeline } from "./planning"
+import { CrmDashboard, ExperimentSummary, MoneySummary, OpportunitySummary, PipelineSummary, Timeline } from "./planning"
 
 const SECTIONS: [string, string][] = [
   ["overview", "Overview"],
@@ -227,16 +227,19 @@ function Tabbed({ label, tabs }: { label: string; tabs: [string, string, ReactNo
 }
 
 const crm = (startupId: string | null) => (
-  <Tabbed
-    label="Customers or opportunities"
-    tabs={[
-      ["customers", "Customers", <RecordList key="c" resource="customers" startupId={startupId} boardBy="stage" summary={(r) => <PipelineSummary records={r} />} />],
-      ["opportunities", "Opportunities", <RecordList key="o" resource="opportunities" startupId={startupId} boardBy="stage" summary={(r) => <OpportunitySummary records={r} />} />],
-    ]}
-  />
+  <div className="space-y-4">
+    <CrmDashboard startupId={startupId} />
+    <Tabbed
+      label="Customers or opportunities"
+      tabs={[
+        ["customers", "Customers", <RecordList key="c" resource="customers" startupId={startupId} boardBy="stage" summary={(r) => <PipelineSummary records={r} />} />],
+        ["opportunities", "Opportunities", <RecordList key="o" resource="opportunities" startupId={startupId} boardBy="stage" summary={(r) => <OpportunitySummary records={r} />} />],
+      ]}
+    />
+  </div>
 )
 
-const experiments = (startupId: string | null) => <RecordList resource="experiments" startupId={startupId} boardBy="status" summary={(r) => <ExperimentSummary records={r} />} />
+const experiments = (startupId: string | null) => <RecordList resource="experiments" startupId={startupId} boardBy="status" summary={(r) => <ExperimentSummary records={r} startupId={startupId} />} />
 const money = (startupId: string | null) => <RecordList resource="finance" startupId={startupId} summary={(r) => <MoneySummary records={r} />} />
 const roadmap = (startupId: string | null) => (
   <Tabbed

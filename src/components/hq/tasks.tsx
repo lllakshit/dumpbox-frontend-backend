@@ -37,7 +37,14 @@ export function HqTasks({ startupId }: { startupId: string | null }) {
   // The list hides finished work until asked for; the board always has its columns.
   const listed = tasks.filter((e) => closed || status || !e.completed_at)
 
-  const add = () => hq.openEditor({ draft: { kind: "task", startup_id: startupId ?? undefined, project_id: project || undefined } })
+  const add = () => {
+    const chosen = projects.data?.find((p) => p.id === project)
+    hq.openEditor({ fromHq: true, draft: { kind: "task", startup_id: startupId ?? chosen?.startup_id, project_id: project || undefined } })
+  }
+  const addSubtask = (e: Entry) => hq.openEditor({ fromHq: true, draft: { kind: "task", parent_id: e.id, startup_id: e.startup_id, project_id: e.project_id ?? undefined } })
+  // Subtasks sit under their task; one whose task is filtered out stands on its own.
+  const inList = new Set(listed.map((e) => e.id))
+  const nested = listed.filter((e) => !e.parent_id || !inList.has(e.parent_id)).flatMap((e) => [e, ...listed.filter((c) => c.parent_id === e.id)])
 
   const meta = (e: Entry) => {
     const due = dueOf(e, planner.tz)
@@ -45,6 +52,7 @@ export function HqTasks({ startupId }: { startupId: string | null }) {
       <>
         {[!startupId ? hq.startupName(e.startup_id) : "", projectName(e.project_id), ...(e.labels ?? []).map((l) => `#${l}`)].filter(Boolean).join(" · ")}
         {due ? <span className={!e.completed_at && due < today ? "text-danger" : ""}> · Due {dateText(due)}</span> : null}
+        {e.completed_at ? <span> · {statusOf(e) === "cancelled" ? "Cancelled" : "Done"} {dateText(toWall(new Date(e.completed_at), planner.tz).date)}</span> : null}
       </>
     )
   }
@@ -125,8 +133,8 @@ export function HqTasks({ startupId }: { startupId: string | null }) {
         </div>
       ) : listed.length ? (
         <ul className={`${card} divide-y divide-line`}>
-          {listed.map((e) => (
-            <li key={e.id} className="flex items-center gap-2 px-3 py-2">
+          {nested.map((e) => (
+            <li key={e.id} className={`flex items-center gap-2 px-3 py-2 ${e.parent_id && inList.has(e.parent_id) ? "pl-9" : ""}`}>
               <input type="checkbox" aria-label={`Done: ${e.title}`} checked={Boolean(e.completed_at)} onChange={() => void planner.update(e, { completed: !e.completed_at }).then(hq.changed)} />
               <button type="button" onClick={() => hq.openEditor({ entry: e })} className="min-w-0 flex-1 text-left">
                 <span className={`block truncate text-sm font-medium hover:text-accent ${e.completed_at ? "text-ink-3 line-through" : ""}`}>{e.title}</span>
@@ -134,6 +142,11 @@ export function HqTasks({ startupId }: { startupId: string | null }) {
               </button>
               {priority(e)}
               {statusSelect(e)}
+              {!e.parent_id ? (
+                <button type="button" aria-label={`Add subtask to ${e.title}`} title="Add subtask" onClick={() => addSubtask(e)} className="rounded-lg p-1.5 text-ink-3 hover:bg-panel-2 hover:text-accent">
+                  <Icon.plus />
+                </button>
+              ) : null}
             </li>
           ))}
         </ul>

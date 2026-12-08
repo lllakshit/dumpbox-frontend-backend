@@ -143,6 +143,75 @@ describe("projects and tasks", () => {
   })
 })
 
+describe("what the review found", () => {
+  // Its own account, so the counts the other tests expect stay as they were.
+  let C: ReturnType<typeof api>
+  beforeAll(async () => {
+    C = api(await makeUser())
+  })
+  const make = async (name: string) => (await C("POST", "/v1/hq/startups", { name })).json.record
+  const task = async (body: Json) => (await C("POST", "/v1/planner/entries", { kind: "task", ...body })).json.entry
+  const listName = async (id: string) => (await C("GET", "/v1/planner/lists")).json.lists.find((l: Json) => l.id === id)?.name
+
+  it("never takes over a task list that already has your own tasks", async () => {
+    const mine = (await C("POST", "/v1/planner/lists", { kind: "tasks", name: "Garden" })).json.list
+    await task({ title: "Water the plants", list_id: mine.id })
+    const garden = await make("Garden")
+    const t = await task({ title: "Interview a nursery", startup_id: garden.id })
+    expect(t.list_id).not.toBe(mine.id)
+    expect(await listName(t.list_id)).toBe("Garden (startup)")
+  })
+
+  it("moves a task and its subtasks to the other startup's list", async () => {
+    const from = await make("From here")
+    const to = await make("To there")
+    const parent = await task({ title: "Landing page", startup_id: from.id })
+    const child = await task({ title: "Write the copy", parent_id: parent.id })
+    expect(child).toMatchObject({ startup_id: from.id, work_status: "todo" })
+    const moved = (await C("PATCH", `/v1/planner/entries/${parent.id}`, { startup_id: to.id })).json.entry
+    expect(await listName(moved.list_id)).toBe("To there")
+    const after = (await C("GET", `/v1/planner/entries/${child.id}`)).json.entry
+    expect(after).toMatchObject({ startup_id: to.id, list_id: moved.list_id })
+  })
+
+  it("lets a customer be saved after a conversation was logged on it", async () => {
+    const s = await make("Version check")
+    const c = (await C("POST", "/v1/hq/customers", { startup_id: s.id, name: "Ravi", website: "https://ravi.example", location: "Jaipur", customer_type: "Pilot", industry: "Dairy" })).json.record
+    expect(c).toMatchObject({ website: "https://ravi.example", location: "Jaipur", customer_type: "Pilot", industry: "Dairy", version: 1 })
+    expect((await C("POST", "/v1/hq/interactions", { customer_id: c.id, type: "objection", summary: "Too expensive" })).status).toBe(201)
+    const saved = await C("PATCH", `/v1/hq/customers/${c.id}`, { next_follow_up_on: "2026-12-20", base_version: 1 })
+    expect(saved.status).toBe(200)
+  })
+
+  it("defaults money to an expense and restores records that only mention a deleted customer", async () => {
+    const s = await make("Money check")
+    const c = (await C("POST", "/v1/hq/customers", { startup_id: s.id, name: "Meera" })).json.record
+    const paid = await C("POST", "/v1/hq/finance", { startup_id: s.id, amount: 120, customer_id: c.id })
+    expect([paid.status, paid.json.record.kind]).toEqual([201, "expense"])
+    await C("DELETE", `/v1/hq/finance/${paid.json.record.id}`)
+    await C("DELETE", `/v1/hq/customers/${c.id}`)
+    expect((await C("PATCH", `/v1/hq/finance/${paid.json.record.id}`, { deleted: false })).status).toBe(200)
+  })
+
+  it("adds nothing to a startup in the bin, but keeps a task typed for it", async () => {
+    const s = await make("Binned")
+    await C("DELETE", `/v1/hq/startups/${s.id}`)
+    expect((await C("POST", "/v1/hq/projects", { startup_id: s.id, name: "late" })).status).toBeGreaterThanOrEqual(400)
+    const r = await C("POST", "/v1/planner/entries", { kind: "task", title: "Typed offline", startup_id: s.id })
+    expect(r.status).toBe(201)
+    expect(r.json.entry.startup_id).toBeNull()
+  })
+
+  it("shows each startup's next milestone and last activity", async () => {
+    const s = await make("Portfolio row")
+    await C("POST", "/v1/hq/milestones", { startup_id: s.id, title: "Second", due_on: "2027-03-01" })
+    await C("POST", "/v1/hq/milestones", { startup_id: s.id, title: "First", due_on: "2027-01-01" })
+    const row = (await C("GET", `/v1/hq/startups/${s.id}`)).json.record
+    expect(row.next_milestone).toMatchObject({ title: "First", due_on: "2027-01-01" })
+    expect(row.last_activity_at).toBeTruthy()
+  })
+})
+
 describe("customers, evidence and money", () => {
   let customer: Json
   let metric: Json

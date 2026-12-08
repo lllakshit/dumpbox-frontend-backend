@@ -101,10 +101,13 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
   )
 }
 
-/** A calendar date (YYYY-MM-DD) as this device writes dates, without shifting it through a time zone. */
+/**
+ * A date as this device writes it. A calendar date (YYYY-MM-DD) is not shifted through a time zone;
+ * a timestamp is an instant, so it is shown as the day it was here.
+ */
 export function dateText(value: unknown) {
   if (typeof value !== "string" || !value) return ""
-  const d = new Date(`${value.slice(0, 10)}T00:00:00`)
+  const d = new Date(value.length === 10 ? `${value}T00:00:00` : value)
   return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" })
 }
 

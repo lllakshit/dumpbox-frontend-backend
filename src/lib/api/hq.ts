@@ -127,8 +127,22 @@ async function decorate(db: SupabaseClient, r: Resource, rows: Row[]): Promise<R
     for (const part of chunks(ids)) {
       projects.push(...(await fetchAll<{ startup_id: string; status: string }>((from, to) => db.from("hq_projects").select("startup_id,status").is("deleted_at", null).in("startup_id", part).order("id").range(from, to))))
     }
+    type Next = { startup_id: string; title: string; due_on: string }
+    const milestones: Next[] = []
+    for (const part of chunks(ids)) {
+      milestones.push(
+        ...(await fetchAll<Next>((from, to) =>
+          db.from("hq_milestones").select("startup_id,title,due_on").is("deleted_at", null).in("status", ["planned", "in_progress"]).not("due_on", "is", null).in("startup_id", part).order("due_on").order("id").range(from, to),
+        )),
+      )
+    }
+    // The newest thousand history rows are plenty to date each startup; a quieter one falls back to its own last edit.
+    const recent = await db.from("hq_activity").select("startup_id,created_at").order("created_at", { ascending: false }).limit(1000)
+    if (recent.error) throw fromDb(recent.error)
     return rows.map((x) => ({
       ...x,
+      next_milestone: milestones.find((m) => m.startup_id === x.id) ?? null,
+      last_activity_at: recent.data.find((a) => a.startup_id === x.id)?.created_at ?? x.updated_at,
       open_tasks: list.filter((t) => t.startup_id === x.id && !t.completed_at).length,
       done_tasks: list.filter((t) => t.startup_id === x.id && t.work_status === "completed").length,
       open_projects: projects.filter((p) => p.startup_id === x.id && ["planned", "active", "blocked"].includes(p.status)).length,
@@ -225,10 +239,11 @@ export async function createRecord(db: SupabaseClient, r: Resource, input: Recor
 }
 
 /** A record cannot come back while the thing it belongs to is still in the bin. */
-async function assertParentsLive(db: SupabaseClient, row: Row) {
+async function assertParentsLive(db: SupabaseClient, r: Resource, row: Row) {
   const parents: [string, string, string][] = [
     ["startup_id", "hq_startups", "startup"],
-    ["customer_id", "hq_customers", "customer"],
+    // Only a conversation belongs to a customer; money and opportunities merely mention one.
+    ...(r.key === "interactions" ? ([["customer_id", "hq_customers", "customer"]] as [string, string, string][]) : []),
     ["metric_id", "hq_metrics", "metric"],
   ]
   for (const [key, table, name] of parents) {
@@ -245,7 +260,7 @@ export async function updateRecord(db: SupabaseClient, r: Resource, id: string, 
   const patch: Record<string, unknown> = { ...fields }
   if (deleted === true) patch.deleted_at = new Date().toISOString()
   if (deleted === false) {
-    await assertParentsLive(db, await getRecord(db, r, id))
+    await assertParentsLive(db, r, await getRecord(db, r, id))
     patch.deleted_at = null
   }
   let q = db.from(r.table).update(patch).eq("id", id)

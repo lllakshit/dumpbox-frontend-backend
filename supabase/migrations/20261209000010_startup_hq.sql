@@ -80,6 +80,10 @@ create table public.hq_customers (
   role text check (char_length(role) <= 200),
   email text check (char_length(email) <= 320),
   phone text check (char_length(phone) <= 50),
+  website text check (char_length(website) <= 500 and website ~* '^https?://'),
+  industry text check (char_length(industry) <= 200),
+  location text check (char_length(location) <= 200),
+  customer_type text check (char_length(customer_type) <= 200),
   source text check (char_length(source) <= 200),
   next_follow_up_on date,
   -- Kept by a trigger from the conversations logged.
@@ -97,7 +101,7 @@ create table public.hq_interactions (
   startup_id uuid not null references public.hq_startups (id) on delete cascade,
   customer_id uuid not null references public.hq_customers (id) on delete cascade,
   happened_at timestamptz not null default now(),
-  type text not null default 'call' check (type in ('call', 'meeting', 'email', 'message', 'demo', 'other')),
+  type text not null default 'call' check (type in ('call', 'meeting', 'email', 'message', 'demo', 'interview', 'feedback', 'requirement', 'objection', 'follow_up', 'proposal', 'agreement', 'other')),
   summary text not null check (char_length(btrim(summary)) >= 1 and octet_length(summary) <= 20000),
   deleted_at timestamptz,
   version integer not null default 1,
@@ -117,6 +121,7 @@ create table public.hq_opportunities (
   probability integer check (probability between 0 and 100),
   expected_close_on date,
   next_action text check (char_length(next_action) <= 1000),
+  notes text check (octet_length(notes) <= 20000),
   deleted_at timestamptz,
   version integer not null default 1,
   created_at timestamptz not null default now(),
@@ -194,6 +199,7 @@ create table public.hq_metric_values (
   metric_id uuid not null references public.hq_metrics (id) on delete cascade,
   recorded_on date not null default current_date,
   value numeric(18, 4) not null,
+  source text check (char_length(source) <= 200),
   note text check (char_length(note) <= 1000),
   deleted_at timestamptz,
   version integer not null default 1,
@@ -207,7 +213,7 @@ create table public.hq_finance (
   startup_id uuid not null references public.hq_startups (id) on delete cascade,
   customer_id uuid references public.hq_customers (id) on delete set null,
   opportunity_id uuid references public.hq_opportunities (id) on delete set null,
-  kind text not null check (kind in ('revenue', 'expense', 'investment')),
+  kind text not null default 'expense' check (kind in ('revenue', 'expense', 'investment')),
   amount numeric(14, 2) not null check (amount > 0),
   currency text not null default 'INR' check (currency ~ '^[A-Z]{3}$'),
   happened_on date not null default current_date,
@@ -304,9 +310,9 @@ declare
   found_startup uuid;
 begin
   if tg_table_name = 'hq_interactions' then
-    select c.startup_id into found_startup from public.hq_customers c where c.id = new.customer_id and c.user_id = new.user_id;
+    select c.startup_id into found_startup from public.hq_customers c where c.id = new.customer_id and c.user_id = new.user_id and c.deleted_at is null;
   elsif tg_table_name = 'hq_metric_values' then
-    select m.startup_id into found_startup from public.hq_metrics m where m.id = new.metric_id and m.user_id = new.user_id;
+    select m.startup_id into found_startup from public.hq_metrics m where m.id = new.metric_id and m.user_id = new.user_id and m.deleted_at is null;
   elsif tg_table_name = 'hq_links' then
     if new.project_id is not null then
       select p.startup_id into found_startup from public.hq_projects p where p.id = new.project_id and p.user_id = new.user_id;
@@ -361,6 +367,14 @@ begin
       raise exception 'a record cannot move to another startup' using errcode = '23514';
     end if;
   end if;
+  -- A stale screen must not add things to a startup that is in the bin (history rows are the one exception).
+  if tg_op = 'INSERT' and tg_table_name <> 'hq_activity' and (r ->> 'startup_id') is not null then
+    execute 'select exists (select 1 from public.hq_startups s where s.id = $1 and s.deleted_at is not null)'
+      into found using (r ->> 'startup_id')::uuid;
+    if found then
+      raise exception 'startup not found' using errcode = '42501';
+    end if;
+  end if;
   foreach ref in array refs loop
     col := split_part(ref, ':', 1);
     tbl := split_part(ref, ':', 2);
@@ -382,6 +396,29 @@ begin
 end;
 $$;
 
+-- Like planner_before_update, except that moving only "last interaction" (done by a trigger when a conversation is
+-- logged) keeps the version, so the customer form that is open at that moment can still be saved.
+create or replace function public.hq_customer_before_update()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if new.user_id is distinct from old.user_id then
+    raise exception 'user_id cannot change' using errcode = '42501';
+  end if;
+  new.created_at := old.created_at;
+  if (to_jsonb(new) - array['last_interaction_at', 'version', 'updated_at']) = (to_jsonb(old) - array['last_interaction_at', 'version', 'updated_at']) then
+    new.version := old.version;
+    new.updated_at := old.updated_at;
+  else
+    new.version := old.version + 1;
+    new.updated_at := clock_timestamp();
+  end if;
+  return new;
+end;
+$$;
+
 do $$
 declare t text;
 begin
@@ -389,7 +426,8 @@ begin
                            'hq_experiments', 'hq_decisions', 'hq_metrics', 'hq_metric_values', 'hq_finance', 'hq_links'] loop
     -- Triggers of one kind run in name order: stamp, then derive, then check.
     execute format('create trigger %I before insert on public.%I for each row execute function public.planner_before_insert()', t || '_1_stamp_new', t);
-    execute format('create trigger %I before update on public.%I for each row execute function public.planner_before_update()', t || '_1_stamp_edit', t);
+    execute format('create trigger %I before update on public.%I for each row execute function public.%I()', t || '_1_stamp_edit', t,
+                   case when t = 'hq_customers' then 'hq_customer_before_update' else 'planner_before_update' end);
     execute format('create trigger %I before insert or update on public.%I for each row execute function public.hq_check_refs()', t || '_3_refs', t);
   end loop;
   -- Comments are written by the person, so history rows are held to the same ownership check.
@@ -415,6 +453,13 @@ begin
     new.work_status := null;
     return new;
   end if;
+  -- A subtask belongs where its parent does (a client that knows nothing about HQ sends only the parent).
+  if new.parent_id is not null and new.startup_id is null and new.project_id is null then
+    if tg_op = 'INSERT' or new.parent_id is distinct from old.parent_id then
+      select p.startup_id, p.project_id into new.startup_id, new.project_id
+        from public.planner_entries p where p.id = new.parent_id and p.user_id = new.user_id;
+    end if;
+  end if;
   if new.project_id is not null then
     if tg_op = 'UPDATE' and new.startup_id is distinct from old.startup_id and new.project_id is not distinct from old.project_id then
       -- Moved to another startup (or unlinked): the old project no longer applies.
@@ -425,6 +470,13 @@ begin
       if project_startup is not null then
         new.startup_id := project_startup;
       end if;
+    end if;
+  end if;
+  -- Written offline for a startup that has since gone to the bin: keep the task, as an ordinary one.
+  if tg_op = 'INSERT' and new.startup_id is not null then
+    if exists (select 1 from public.hq_startups s where s.id = new.startup_id and s.user_id = new.user_id and s.deleted_at is not null) then
+      new.startup_id := null;
+      new.project_id := null;
     end if;
   end if;
   if new.startup_id is null then
@@ -570,6 +622,7 @@ declare
   child text;
   children text[];
   key text;
+  outer_mark text := coalesce(current_setting('hq.cascading', true), '');
 begin
   if old.deleted_at is not distinct from new.deleted_at then
     return null;
@@ -593,7 +646,7 @@ begin
       execute format('update public.%I set deleted_at = null where %I = $2 and deleted_at = $1', child, key) using old.deleted_at, new.id;
     end if;
   end loop;
-  perform set_config('hq.cascading', '', true);
+  perform set_config('hq.cascading', outer_mark, true);
   return null;
 end;
 $$;
@@ -710,6 +763,21 @@ with s as (
     from public.hq_milestones m where m.deleted_at is null and m.startup_id in (select id from live)
      and m.due_on < p_today and m.status in ('planned', 'in_progress')
   union all
+  select 'milestone', m.id, m.startup_id, m.title, 'Milestone due soon', m.due_on
+    from public.hq_milestones m where m.deleted_at is null and m.startup_id in (select id from live)
+     and m.due_on between p_today and p_today + 7 and m.status in ('planned', 'in_progress')
+  union all
+  select 'project', p.id, p.startup_id, p.name,
+         case when p.status = 'blocked' then 'Blocked project' when p.target_on < p_today then 'Project overdue' else 'Project due soon' end, p.target_on
+    from public.hq_projects p where p.deleted_at is null and p.startup_id in (select id from live)
+     and (p.status = 'blocked' or (p.status in ('planned', 'active') and p.target_on <= p_today + 7))
+  union all
+  select 'experiment', x.id, x.startup_id, x.title,
+         case when x.status = 'failed' then 'Failed: needs a decision' else 'Inconclusive: needs a decision' end, x.end_on
+    from public.hq_experiments x where x.deleted_at is null and x.startup_id in (select id from live)
+     and x.status in ('failed', 'inconclusive')
+     and not exists (select 1 from public.hq_decisions d where d.experiment_id = x.id and d.deleted_at is null)
+  union all
   select 'experiment', x.id, x.startup_id, x.title, 'Experiment past its end date', x.end_on
     from public.hq_experiments x where x.deleted_at is null and x.startup_id in (select id from live)
      and x.end_on < p_today and x.status = 'running'
@@ -749,7 +817,7 @@ select jsonb_build_object(
           where deleted_at is null and value is not null and startup_id in (select id from live) and stage not in ('won', 'lost', 'not_interested')
           group by currency) v)),
   'money', (select coalesce(jsonb_agg(to_jsonb(money) order by money.currency), '[]'::jsonb) from money),
-  'attention', (select coalesce(jsonb_agg(to_jsonb(a)), '[]'::jsonb) from (select * from attention order by due_on nulls last limit 30) a),
+  'attention', (select coalesce(jsonb_agg(to_jsonb(a)), '[]'::jsonb) from (select * from attention order by due_on nulls last limit 40) a),
   'priorities', (select coalesce(jsonb_agg(to_jsonb(p)), '[]'::jsonb) from (
       select id, startup_id, title, priority, work_status, due_on from open_t where priority in ('urgent', 'high')
       order by (priority = 'urgent') desc, due_on nulls last, title limit 10) p),
@@ -788,13 +856,13 @@ with q as (
     from public.planner_entries x, q where x.deleted_at is null and x.startup_id is not null and concat_ws(' ', x.title, x.notes, array_to_string(x.labels, ' ')) ilike q.pat
   union all
   select 'customer', x.id, x.startup_id, x.name, left(concat_ws(' · ', x.company, x.role, x.email), 160), x.updated_at
-    from public.hq_customers x, q where x.deleted_at is null and concat_ws(' ', x.name, x.company, x.role, x.email, x.phone, x.source, x.notes) ilike q.pat
+    from public.hq_customers x, q where x.deleted_at is null and concat_ws(' ', x.name, x.company, x.role, x.email, x.phone, x.website, x.industry, x.location, x.customer_type, x.source, x.notes) ilike q.pat
   union all
   select 'interaction', x.id, x.startup_id, c.name, left(x.summary, 160), x.updated_at
     from public.hq_interactions x join public.hq_customers c on c.id = x.customer_id, q where x.deleted_at is null and x.summary ilike q.pat
   union all
   select 'opportunity', x.id, x.startup_id, x.title, left(coalesce(x.next_action, ''), 160), x.updated_at
-    from public.hq_opportunities x, q where x.deleted_at is null and concat_ws(' ', x.title, x.next_action) ilike q.pat
+    from public.hq_opportunities x, q where x.deleted_at is null and concat_ws(' ', x.title, x.next_action, x.notes) ilike q.pat
   union all
   select 'experiment', x.id, x.startup_id, x.title, left(coalesce(x.hypothesis, ''), 160), x.updated_at
     from public.hq_experiments x, q where x.deleted_at is null and concat_ws(' ', x.title, x.hypothesis, x.problem, x.segment, x.method, x.actual_result, x.conclusion) ilike q.pat

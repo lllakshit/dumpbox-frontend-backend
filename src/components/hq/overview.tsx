@@ -254,6 +254,7 @@ export function StartupHome({ startup }: { startup: HqRecord }) {
         ) : (
           <p className="text-sm text-ink-3">No details yet. Press Edit to describe the problem, the solution and who it is for.</p>
         )}
+        <p className="text-xs text-ink-3">Created {dateText(String(startup.created_at))}</p>
         {links.length ? (
           <p className="flex flex-wrap gap-3 text-sm">
             {links.map((u) => (

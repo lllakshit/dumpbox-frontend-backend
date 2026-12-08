@@ -22,6 +22,8 @@ export type Field = {
   /** The column has its own default and cannot be emptied. */
   notNull?: boolean
   help?: string
+  /** Offered while typing; any other value is allowed. */
+  suggestions?: string[]
 }
 
 export type ResourceKey =
@@ -77,10 +79,14 @@ export const PIPELINE = options(
   "lost",
   "not_interested",
 )
-export const INTERACTION_TYPES = options("call", "meeting", "email", "message", "demo", "other")
+export const INTERACTION_TYPES = options("call", "meeting", "email", "message", "demo", "interview", "feedback", "requirement", "objection", "follow_up", "proposal", "agreement", "other")
 export const EXPERIMENT_STATUSES = options("planned", "running", "completed", "passed", "failed", "inconclusive", "cancelled")
 export const DECISION_STATUSES = options("proposed", "accepted", "rejected", "superseded", "under_review")
-export const FINANCE_KINDS = options("revenue", "expense", "investment")
+export const FINANCE_KINDS: Option[] = [
+  { value: "revenue", label: "Revenue" },
+  { value: "expense", label: "Expense" },
+  { value: "investment", label: "Investment / funding" },
+]
 export const TASK_STATUSES: Option[] = [
   { value: "backlog", label: "Backlog" },
   { value: "todo", label: "To do" },
@@ -198,6 +204,10 @@ export const RESOURCES: Record<ResourceKey, Resource> = {
       line("role", "Role"),
       line("email", "Email", 320),
       line("phone", "Phone", 50),
+      { key: "website", label: "Website", type: "url" },
+      line("industry", "Industry"),
+      line("location", "Location"),
+      { ...line("customer_type", "Customer type"), suggestions: ["Business", "Individual", "Pilot", "Partner", "Reseller", "Government"] },
       line("source", "Source"),
       date("next_follow_up_on", "Next follow-up"),
       text("notes", "Notes"),
@@ -236,6 +246,7 @@ export const RESOURCES: Record<ResourceKey, Resource> = {
       { key: "probability", label: "Probability %", type: "integer", min: 0, max: 100 },
       date("expected_close_on", "Expected close"),
       line("next_action", "Next action", 1000),
+      text("notes", "Notes"),
     ],
   },
   experiments: {
@@ -306,11 +317,12 @@ export const RESOURCES: Record<ResourceKey, Resource> = {
     label: "Reading",
     plural: "Readings",
     title: "value",
-    summary: ["recorded_on", "note"],
+    summary: ["recorded_on", "source", "note"],
     fields: [
       { key: "metric_id", label: "Metric", type: "ref", ref: "metrics", required: true, fixed: true },
       { key: "value", label: "Value", type: "number", required: true },
       { ...date("recorded_on", "Date"), notNull: true },
+      line("source", "Source"),
       line("note", "Note", 1000),
     ],
   },
@@ -328,7 +340,7 @@ export const RESOURCES: Record<ResourceKey, Resource> = {
       { key: "amount", label: "Amount", type: "number", required: true, min: 0.01 },
       { key: "currency", label: "Currency", type: "currency", default: "INR" },
       { ...date("happened_on", "Date"), notNull: true },
-      line("category", "Category"),
+      { ...line("category", "Category"), suggestions: ["Customer payment", "Operations", "Software subscription", "Marketing", "Legal", "Funding", "Other"] },
       customer,
       { key: "opportunity_id", label: "Opportunity", type: "ref", ref: "opportunities" },
       text("note", "Note"),

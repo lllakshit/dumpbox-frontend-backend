@@ -2,7 +2,7 @@
 -- history, overview/search privacy and account deletion.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(39);
+select plan(48);
 
 insert into auth.users (id, email, aud, role) values
   ('55555555-5555-5555-5555-555555555555', 'ha@test.dev', 'authenticated', 'authenticated'),
@@ -37,6 +37,9 @@ select is((select startup_id from public.hq_interactions where id = 'c1000000-00
 select is((select last_interaction_at from public.hq_customers where id = 'c0000000-0000-0000-0000-000000000001'),
   '2026-12-05T10:00:00Z'::timestamptz, 'last conversation time is kept on the customer');
 
+select is((select version from public.hq_customers where id = 'c0000000-0000-0000-0000-000000000001'), 1,
+  'logging a conversation keeps the customer''s version, so an open form can still be saved');
+
 -- Tasks: status and the done tick stay in step, whichever side changes.
 insert into public.planner_entries (id, kind, title, project_id) values
   ('d0000000-0000-0000-0000-000000000001', 'task', 'Build login', 'b0000000-0000-0000-0000-000000000001');
@@ -53,6 +56,12 @@ select ok((select completed_at is null from public.planner_entries where id = 'd
 update public.planner_entries set startup_id = 'a0000000-0000-0000-0000-000000000002' where id = 'd0000000-0000-0000-0000-000000000001';
 select is((select project_id from public.planner_entries where id = 'd0000000-0000-0000-0000-000000000001'), null, 'moving a task to another startup drops the old project');
 update public.planner_entries set startup_id = 'a0000000-0000-0000-0000-000000000001' where id = 'd0000000-0000-0000-0000-000000000001';
+insert into public.planner_entries (id, kind, title, parent_id) values
+  ('d0000000-0000-0000-0000-000000000003', 'task', 'Password reset', 'd0000000-0000-0000-0000-000000000001');
+select results_eq($$ select startup_id, work_status from public.planner_entries where id = 'd0000000-0000-0000-0000-000000000003' $$,
+  $$ values ('a0000000-0000-0000-0000-000000000001'::uuid, 'todo') $$, 'a subtask joins its parent''s startup');
+insert into public.hq_finance (id, startup_id, amount) values ('f0000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000002', 10);
+select is((select kind from public.hq_finance where id = 'f0000000-0000-0000-0000-000000000001'), 'expense', 'money with no type is an expense');
 insert into public.planner_entries (id, kind, title) values ('d0000000-0000-0000-0000-000000000002', 'task', 'Buy milk');
 select is((select work_status from public.planner_entries where id = 'd0000000-0000-0000-0000-000000000002'), null, 'personal tasks are untouched');
 
@@ -69,6 +78,12 @@ select ok(exists (select 1 from public.hq_activity where action = 'status' and s
 select is((public.hq_overview('2026-12-09') -> 'startups' ->> 'active')::int, 1, 'overview counts active startups');
 select ok(public.hq_overview('2026-12-09') -> 'attention' @> '[{"entity":"customer","reason":"Follow-up overdue"}]'::jsonb, 'overdue follow-up needs attention');
 select is((public.hq_overview('2026-12-09', 'Asia/Kolkata', 'a0000000-0000-0000-0000-000000000002') -> 'customers' ->> 'total')::int, 0, 'one startup''s overview counts only its own records');
+insert into public.hq_experiments (id, startup_id, title, status) values ('f1000000-0000-0000-0000-000000000001', 'a0000000-0000-0000-0000-000000000002', 'Cold email', 'failed');
+update public.hq_projects set status = 'blocked' where id = 'b0000000-0000-0000-0000-000000000002';
+select ok(public.hq_overview('2026-12-09') -> 'attention' @> '[{"entity":"experiment","reason":"Failed: needs a decision"},{"entity":"project","reason":"Blocked project"}]'::jsonb,
+  'a failed experiment and a blocked project need attention');
+insert into public.hq_decisions (startup_id, experiment_id, title) values ('a0000000-0000-0000-0000-000000000002', 'f1000000-0000-0000-0000-000000000001', 'Try calls instead');
+select ok(not (public.hq_overview('2026-12-09') -> 'attention' @> '[{"reason":"Failed: needs a decision"}]'::jsonb), 'a decision settles the failed experiment');
 select ok(exists (select 1 from public.hq_search('demo') where entity = 'interaction'), 'search finds a conversation');
 select ok(exists (select 1 from public.hq_search('per seat') where entity = 'document'), 'search finds a linked note');
 select is((select count(*)::int from public.hq_search('%')), 0, 'a wildcard is searched literally');
@@ -94,6 +109,15 @@ select is((select count(*)::int from public.hq_customers where startup_id = 'a00
         + (select count(*)::int from public.hq_interactions where startup_id = 'a0000000-0000-0000-0000-000000000001' and deleted_at is null)
         + (select count(*)::int from public.planner_entries where startup_id = 'a0000000-0000-0000-0000-000000000001' and deleted_at is null), 0,
   'deleting a startup bins its records and tasks');
+select is((select count(*)::int from public.hq_activity where startup_id = 'a0000000-0000-0000-0000-000000000001' and action = 'deleted' and entity <> 'project'), 1,
+  'history says the startup was deleted, not every record in it');
+select throws_ok($$ insert into public.hq_projects (startup_id, name) values ('a0000000-0000-0000-0000-000000000001', 'late') $$, '42501', null,
+  'nothing new goes into a binned startup');
+select throws_ok($$ insert into public.hq_interactions (customer_id, summary) values ('c0000000-0000-0000-0000-000000000001', 'late') $$, '42501', null,
+  'nor under a binned customer');
+insert into public.planner_entries (id, kind, title, startup_id) values ('d0000000-0000-0000-0000-000000000004', 'task', 'Written offline', 'a0000000-0000-0000-0000-000000000001');
+select results_eq($$ select startup_id, work_status, deleted_at from public.planner_entries where id = 'd0000000-0000-0000-0000-000000000004' $$,
+  $$ values (null::uuid, null::text, null::timestamptz) $$, 'a task written offline for it is kept as an ordinary task');
 update public.hq_startups set deleted_at = null where id = 'a0000000-0000-0000-0000-000000000001';
 select ok((select deleted_at is null from public.hq_customers where id = 'c0000000-0000-0000-0000-000000000001')
       and (select deleted_at is null from public.planner_entries where id = 'd0000000-0000-0000-0000-000000000001'), 'restore brings them back');

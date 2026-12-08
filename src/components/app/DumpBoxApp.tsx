@@ -1045,7 +1045,7 @@ export function DumpBoxApp() {
       {dialog?.kind === "rename" ? <RenameDialog title={dialog.title} value={dialog.value} onClose={() => setDialog(null)} onSave={dialog.run} notify={notify} /> : null}
       {dialog?.kind === "delete-account" ? <DeleteAccountDialog onClose={() => setDialog(null)} onDeleted={signOut} /> : null}
 
-      {editor ? <EntryEditor key={editor.entry?.id ?? "new"} target={editor} planner={planner} onClose={() => setEditor(null)} /> : null}
+      {editor ? <EntryEditor key={editor.entry?.id ?? "new"} target={editor} planner={planner} notify={notify} onClose={() => setEditor(null)} /> : null}
       {importOpen ? <ImportDialog planner={planner} onClose={() => setImportOpen(false)} /> : null}
 
       <Toasts toasts={toasts} dismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />

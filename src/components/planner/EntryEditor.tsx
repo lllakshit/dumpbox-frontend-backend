@@ -9,6 +9,9 @@ import { PRIORITIES, TASK_STATUSES } from "@/lib/hq/schema"
 import { occurrenceDate, shiftExdates, splitSeries } from "@/lib/planner/series"
 import { Button, Modal } from "../app/ui"
 import { Icon } from "../app/icons"
+import { Captures } from "../hq/documents"
+import { Block, HqContext } from "../hq/parts"
+import { History } from "../hq/records"
 
 export type EditorTarget = {
   /** Existing entry, or a draft for a new one. */
@@ -17,6 +20,8 @@ export type EditorTarget = {
   occurrence?: { key: string; allDay: boolean; start: string; end: string; startDate: string; endDate: string }
   /** Prefill for new entries. */
   draft?: Partial<Entry> & { kind: EntryKind }
+  /** Opened from Startup HQ: a task saved here must name a startup, or it would not show up there. */
+  fromHq?: boolean
 }
 
 type Form = {
@@ -179,7 +184,7 @@ function bodyOf(f: Form): Record<string, unknown> {
   return b
 }
 
-export function EntryEditor({ target, planner, onClose }: { target: EditorTarget; planner: Planner; onClose: () => void }) {
+export function EntryEditor({ target, planner, onClose, notify }: { target: EditorTarget; planner: Planner; onClose: () => void; notify: (text: string, tone?: "ok" | "error") => void }) {
   const [f, setF] = useState<Form>(() => initialForm(target, planner))
   const [before] = useState<Form>(() => f)
   const [busy, setBusy] = useState(false)
@@ -196,7 +201,9 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
   const startups = useLoad(f.kind === "task" ? "editor-startups" : null, () => hqApi.list("startups"))
   const projects = useLoad(f.kind === "task" && f.startupId ? `editor-projects:${f.startupId}` : null, () => hqApi.list("projects", { startup_id: f.startupId }))
   // A new startup task with no list picked goes into that startup's list.
-  const autoList = isNew && f.kind === "task" && Boolean(f.startupId) && f.listId === before.listId
+  const [listPicked, setListPicked] = useState(Boolean(target.draft?.list_id))
+  const ownListOffered = isNew && f.kind === "task" && Boolean(f.startupId)
+  const autoList = ownListOffered && !listPicked
 
   const setStart = (date: string, time?: string) => {
     // Moving the start moves the end with it (keeps the length), like Google Calendar.
@@ -220,6 +227,7 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
 
   const validate = (): string | null => {
     if (!f.title.trim()) return "Add a title"
+    if (target.fromHq && isNew && f.kind === "task" && !f.startupId) return "Choose a startup"
     if (f.hasDate && !f.allDay && f.kind === "event" && fromWall(f.endDate, f.endTime, f.tz) < fromWall(f.startDate, f.startTime, f.tz)) return "The end is before the start"
     if (f.hasDate && f.allDay && f.endDate < f.startDate) return "The end date is before the start date"
     return null
@@ -262,14 +270,15 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
       }
       ok = Boolean(await planner.update(entry!, patch))
     } else if (mode === "this") {
-      // One occurrence becomes its own entry; the series skips that date.
-      const made = await planner.create({ ...body, rrule: null })
+      // One occurrence becomes its own entry; the series skips that date. A new entry needs every startup field,
+      // not only the changed ones.
+      const made = await planner.create({ ...body, ...hqBody(f, null), rrule: null })
       ok = Boolean(made) && Boolean(await planner.update(entry!, { exdates: [...new Set([...(entry!.exdates ?? []), target.occurrence!.key])] }))
     } else {
       // The old series stops the day before (in its own zone); the new one carries the rest of COUNT and the
       // skipped dates after the split.
       const split = splitSeries(entry!, occurrenceDate(entry!, target.occurrence!, planner.tz), f.rrule, planner.tz)
-      const made = await planner.create({ ...body, rrule: split.newRule, exdates: split.newExdates })
+      const made = await planner.create({ ...body, ...hqBody(f, null), rrule: split.newRule, exdates: split.newExdates })
       ok = Boolean(made)
       if (ok) {
         if (!split.oldRule) ok = Boolean(await planner.update(entry!, { deleted: true }))
@@ -430,8 +439,16 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
             <label htmlFor="ed-list" className={label}>
               {f.kind === "event" ? "Calendar" : "List"}
             </label>
-            <select id="ed-list" className={field} value={autoList ? "" : f.listId} onChange={(e) => set({ listId: e.target.value || before.listId })}>
-              {autoList ? <option value="">Startup’s own list</option> : null}
+            <select
+              id="ed-list"
+              className={field}
+              value={autoList ? "" : f.listId}
+              onChange={(e) => {
+                setListPicked(Boolean(e.target.value))
+                set({ listId: e.target.value || before.listId })
+              }}
+            >
+              {ownListOffered ? <option value="">Startup’s own list</option> : null}
               {lists.map((l: PlannerList) => (
                 <option key={l.id} value={l.id}>
                   {l.name}
@@ -578,6 +595,8 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
         </div>
       </form>
 
+      {entry && entry.kind === "task" && entry.startup_id && entry.version > 0 ? <TaskExtras entry={entry} startupId={entry.startup_id} planner={planner} notify={notify} /> : null}
+
       {scope ? (
         <div className="fixed inset-0 z-[60] grid place-items-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label={scope === "save" ? "Save repeating event" : "Delete repeating event"}>
           <div className="w-full max-w-xs rounded-2xl border border-line bg-panel p-5 shadow-[var(--shadow)]">
@@ -611,6 +630,21 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
         </div>
       ) : null}
     </Modal>
+  )
+}
+
+/** Documents and notes of a saved startup task. Outside the form, so their own buttons do not save the task. */
+function TaskExtras({ entry, startupId, planner, notify }: { entry: Entry; startupId: string; planner: Planner; notify: (text: string, tone?: "ok" | "error") => void }) {
+  const nothing = () => {}
+  return (
+    <HqContext.Provider value={{ planner, notify, openEditor: nothing, openCalendar: nothing, startups: [], startupName: () => "", go: nothing, open: nothing, rev: 0, changed: nothing }}>
+      <div className="mt-5 space-y-5 border-t border-line pt-4">
+        <Block title="Attachments">
+          <Captures startupId={startupId} target={{ entry_id: entry.id }} embedded />
+        </Block>
+        <History startupId={startupId} entity="task" entityId={entry.id} />
+      </div>
+    </HqContext.Provider>
   )
 }
 

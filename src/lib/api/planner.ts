@@ -194,24 +194,66 @@ export async function startupOf(db: SupabaseClient, input: { startup_id?: string
   return input.startup_id ?? null
 }
 
-/** The startup's own task list, made the first time one of its tasks needs it. */
+/**
+ * The startup's own task list, made the first time one of its tasks needs it. A list that already holds your own tasks
+ * (or another startup's) is never taken over: renaming or archiving the startup would change it.
+ */
 export async function listForStartup(db: SupabaseClient, startupId: string, lists: PlannerList[]): Promise<string | null> {
-  const { data: startup, error } = await db.from("hq_startups").select("name,list_id").eq("id", startupId).maybeSingle()
+  const { data: startup, error } = await db.from("hq_startups").select("name,list_id,deleted_at").eq("id", startupId).maybeSingle()
   if (error) throw fromDb(error, "Startup not found")
   if (!startup) throw new ApiError("not_found", "Startup not found")
+  // A binned startup takes no new tasks (the database keeps the task as an ordinary one).
+  if (startup.deleted_at) return defaultListId(lists, "task")
   if (startup.list_id && lists.some((l) => l.id === startup.list_id && l.kind === "tasks")) return startup.list_id as string
-  const name = (startup.name as string).trim().slice(0, 80)
-  const same = (all: PlannerList[]) => all.find((l) => l.kind === "tasks" && !l.is_default && l.name.toLowerCase() === name.toLowerCase())
-  let list = same(lists)
-  if (!list) {
-    const made = await db.from("planner_lists").insert({ kind: "tasks", name, color: LIST_COLORS[2] }).select(LIST_COLUMNS).single()
-    if (made.error && made.error.code !== "23505") throw fromDb(made.error)
-    list = (made.data as unknown as PlannerList | null) ?? same(await readLists(db))
+  const base = (startup.name as string).trim()
+  let all = lists
+  for (const suffix of ["", " (startup)", " (startup 2)", " (startup 3)"]) {
+    const name = base.slice(0, 80 - suffix.length) + suffix
+    const same = () => all.find((l) => l.kind === "tasks" && l.name.toLowerCase() === name.toLowerCase())
+    let list = same()
+    if (!list) {
+      const made = await db.from("planner_lists").insert({ kind: "tasks", name, color: LIST_COLORS[2] }).select(LIST_COLUMNS).single()
+      if (made.error && made.error.code !== "23505") throw fromDb(made.error)
+      list = made.data as unknown as PlannerList | undefined
+      // Another request made it at the same moment.
+      if (!list) {
+        all = await readLists(db)
+        list = same()
+      }
+    }
+    if (!list || list.is_default || !(await isFree(db, list.id, startupId))) continue
+    const { error: ue } = await db.from("hq_startups").update({ list_id: list.id }).eq("id", startupId)
+    if (ue) throw fromDb(ue)
+    return list.id
   }
-  if (!list) return defaultListId(lists, "task")
-  const { error: ue } = await db.from("hq_startups").update({ list_id: list.id }).eq("id", startupId)
-  if (ue) throw fromDb(ue)
-  return list.id
+  return defaultListId(lists, "task")
+}
+
+/** True when no entry is in the list and no other startup uses it. */
+async function isFree(db: SupabaseClient, listId: string, startupId: string) {
+  const [entries, startups] = await Promise.all([
+    db.from("planner_entries").select("id", { count: "exact", head: true }).eq("list_id", listId),
+    db.from("hq_startups").select("id", { count: "exact", head: true }).eq("list_id", listId).neq("id", startupId),
+  ])
+  if (entries.error) throw fromDb(entries.error)
+  if (startups.error) throw fromDb(startups.error)
+  return !entries.count && !startups.count
+}
+
+/**
+ * Where a task goes when it moves to another startup (or leaves one): from the default list or its old startup's list
+ * to the new startup's own. A list you chose yourself is left alone.
+ */
+async function listAfterMove(db: SupabaseClient, cur: Row, startupId: string | null, lists: PlannerList[]): Promise<string | null> {
+  let old: string | null = null
+  if (cur.startup_id) {
+    const { data, error } = await db.from("hq_startups").select("list_id").eq("id", cur.startup_id).maybeSingle()
+    if (error) throw fromDb(error)
+    old = (data?.list_id as string | null) ?? null
+  }
+  const fallback = defaultListId(lists, "task")
+  if (cur.list_id && cur.list_id !== fallback && cur.list_id !== old) return cur.list_id
+  return startupId ? listForStartup(db, startupId, lists) : fallback
 }
 
 /** Insert row for a create request. */
@@ -300,6 +342,12 @@ export async function patchEntry(
   if (input.reminders !== undefined) patch.reminders = [...new Set(input.reminders)].sort((a, b) => a - b)
   if (input.list_id !== undefined || input.kind !== undefined) patch.list_id = listFor(lists, kind, input.list_id !== undefined ? input.list_id : cur.list_id)
   if (kind === "event") patch.parent_id = null
+  let moved = false
+  if (kind === "task" && (input.startup_id !== undefined || input.project_id !== undefined)) {
+    const next = input.project_id ? await startupOf(db, input) : input.startup_id !== undefined ? input.startup_id : (cur.startup_id ?? null)
+    moved = next !== (cur.startup_id ?? null)
+    if (moved && input.list_id === undefined) patch.list_id = await listAfterMove(db, cur, next, lists)
+  }
   if (!timing.start_at && !timing.start_date) patch.rrule = null
   if (input.deleted === false) patch.deleted_at = null
   if (input.deleted === true) patch.deleted_at = new Date().toISOString()
@@ -361,6 +409,15 @@ export async function patchEntry(
       throw fromDb(r.error)
     }
     next = r.data as unknown as Row
+  }
+  // Subtasks follow their parent to another startup or project.
+  if (kind === "task" && (moved || (input.project_id !== undefined && input.project_id !== (cur.project_id ?? null)))) {
+    const row = data as unknown as Row
+    const { error: me } = await db
+      .from("planner_entries")
+      .update({ startup_id: row.startup_id ?? null, project_id: row.project_id ?? null, list_id: row.list_id })
+      .eq("parent_id", id)
+    if (me) throw fromDb(me)
   }
   // Removing a task removes its subtasks with it (and restoring brings them back).
   if (input.deleted !== undefined && kind === "task") {

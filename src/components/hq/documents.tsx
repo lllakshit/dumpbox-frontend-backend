@@ -29,6 +29,9 @@ export function Captures({ startupId, target = {}, embedded }: { startupId: stri
   const [adding, setAdding] = useState(false)
   const [reading, setReading] = useState<{ title: string; body: string } | null>(null)
   const [confirm, setConfirm] = useState<string | null>(null)
+  const [tagging, setTagging] = useState<{ itemId: string; text: string } | null>(null)
+  const projects = useLoad(narrow ? null : `link-projects:${startupId}`, () => hqApi.list("projects", { startup_id: startupId }), hq.rev)
+  const projectName = (id: string | null) => String(projects.data?.find((p) => p.id === id)?.name ?? "")
   const params = narrow ? target : { startup_id: startupId }
   const state = useLoad(`links:${JSON.stringify(params)}`, () => hqApi.links(params), hq.rev)
 
@@ -65,6 +68,16 @@ export function Captures({ startupId, target = {}, embedded }: { startupId: stri
     try {
       const { item: full } = await call<{ item: Item }>("GET", `/v1/items/${item.id}`)
       setReading({ title: itemName(item), body: [full.body, full.url].filter(Boolean).join("\n\n") || "Nothing written here." })
+    } catch (e) {
+      hq.notify(failText(e), "error")
+    }
+  }
+
+  /** The capture's own DumpBox tags, so they are the same everywhere. */
+  async function editTags(itemId: string) {
+    try {
+      const { item } = await call<{ item: Item }>("GET", `/v1/items/${itemId}`)
+      setTagging({ itemId, text: item.tags.map((t) => t.name).join(", ") })
     } catch (e) {
       hq.notify(failText(e), "error")
     }
@@ -109,7 +122,7 @@ export function Captures({ startupId, target = {}, embedded }: { startupId: stri
                   <button type="button" onClick={() => open(l.item)} className="min-w-0 flex-1 basis-48 text-left">
                     <span className="block truncate text-sm font-medium hover:text-accent">{itemName(l.item)}</span>
                     <span className="block truncate text-xs text-ink-3">
-                      {[optionLabel(undefined, l.item.type), !startupId ? hq.startupName(l.startup_id) : null, !narrow && where(l) ? `on a ${where(l)!.toLowerCase()}` : null].filter(Boolean).join(" · ")}
+                      {[optionLabel(undefined, l.item.type), !startupId ? hq.startupName(l.startup_id) : null, !narrow && where(l) ? (projectName(l.project_id) ? `on project ${projectName(l.project_id)}` : `on a ${where(l)!.toLowerCase()}`) : null].filter(Boolean).join(" · ")}
                     </span>
                   </button>
                   {l.pinned ? <Chip tone="accent">Pinned</Chip> : null}
@@ -120,6 +133,9 @@ export function Captures({ startupId, target = {}, embedded }: { startupId: stri
                       </option>
                     ))}
                   </select>
+                  <button type="button" onClick={() => editTags(l.item_id)} className="rounded-lg px-1.5 py-1 text-xs text-ink-3 hover:bg-panel-2">
+                    Tags
+                  </button>
                   <button type="button" aria-label={l.pinned ? "Unpin" : "Pin"} title={l.pinned ? "Unpin" : "Pin"} onClick={() => act(() => hqApi.updateLink(l.id, { pinned: !l.pinned }))} className={`rounded-lg p-1.5 hover:bg-panel-2 ${l.pinned ? "text-accent" : "text-ink-3"}`}>
                     <Icon.pin />
                   </button>
@@ -143,6 +159,21 @@ export function Captures({ startupId, target = {}, embedded }: { startupId: stri
         }
       </Async>
 
+      {tagging ? (
+        <Modal title="Tags" onClose={() => setTagging(null)}>
+          <form
+            className="space-y-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const tags = [...new Set(tagging.text.split(",").map((t) => t.trim()).filter(Boolean))]
+              void act(() => api.setTags(tagging.itemId, tags), "Tags saved").then(() => setTagging(null))
+            }}
+          >
+            <input aria-label="Tags, separated by commas" autoFocus value={tagging.text} onChange={(e) => setTagging({ ...tagging, text: e.target.value })} placeholder="Comma separated" className={field} />
+            <Button type="submit" kind="primary">Save tags</Button>
+          </form>
+        </Modal>
+      ) : null}
       {reading ? (
         <Modal title={reading.title} onClose={() => setReading(null)} wide>
           <p className="whitespace-pre-wrap break-words text-sm">

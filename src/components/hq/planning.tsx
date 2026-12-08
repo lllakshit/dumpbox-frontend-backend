@@ -2,7 +2,7 @@
 /** The roadmap timeline, and the totals shown above the pipeline, experiment and money lists. */
 import { hqApi, useLoad } from "@/lib/client/hq"
 import { EXPERIMENT_STATUSES, formatMoney, HORIZONS, MILESTONE_STATUSES, optionLabel, PIPELINE, type HqRecord } from "@/lib/hq/schema"
-import { todayIn } from "@/lib/planner/time"
+import { addDays, todayIn } from "@/lib/planner/time"
 import { Button } from "../app/ui"
 import { Icon } from "../app/icons"
 import { Async, Chip, Empty, card, dateText, toneOf, useHq } from "./parts"
@@ -32,6 +32,11 @@ export function Timeline({ startupId }: { startupId: string | null }) {
       <Async state={state}>
         {({ milestones, projects }) => {
           const title = (id: unknown) => String(milestones.find((m) => m.id === id)?.title ?? "")
+          // A milestone's progress is its project's: the roadmap follows the real tasks.
+          const progress = (id: unknown) => {
+            const p = projects.find((x) => x.id === id)
+            return p && Number(p.tasks_total) ? `${p.name}: ${p.tasks_done}/${p.tasks_total} tasks done` : ""
+          }
           const rows = [
             ...milestones.map((m) => ({ key: "milestones" as const, record: m, name: String(m.title), on: m.due_on as string | null, status: String(m.status) })),
             ...projects.filter((p) => p.target_on).map((p) => ({ key: "projects" as const, record: p, name: `${p.name} (project target)`, on: p.target_on as string, status: String(p.status) })),
@@ -53,7 +58,7 @@ export function Timeline({ startupId }: { startupId: string | null }) {
                             <span className="min-w-0 flex-1 basis-40">
                               <span className="block truncate text-sm font-medium">{x.name}</span>
                               <span className="block truncate text-xs text-ink-3">
-                                {[!startupId ? hq.startupName(x.record.startup_id) : "", x.record.depends_on_id ? `Blocked by ${title(x.record.depends_on_id)}` : ""].filter(Boolean).join(" · ")}
+                                {[!startupId ? hq.startupName(x.record.startup_id) : "", x.record.depends_on_id ? `Blocked by ${title(x.record.depends_on_id)}` : "", progress(x.key === "projects" ? x.record.id : x.record.project_id)].filter(Boolean).join(" · ")}
                               </span>
                             </span>
                             {x.record.horizon ? <Chip>{optionLabel(HORIZONS, x.record.horizon)}</Chip> : null}
@@ -95,8 +100,70 @@ export function PipelineSummary({ records }: { records: HqRecord[] }) {
   return <Counts records={records} by="stage" options={PIPELINE} note={due ? `Follow-ups due: ${due}` : undefined} />
 }
 
-export function ExperimentSummary({ records }: { records: HqRecord[] }) {
-  return <Counts records={records} by="status" options={EXPERIMENT_STATUSES} />
+export function ExperimentSummary({ records, startupId }: { records: HqRecord[]; startupId: string | null }) {
+  const hq = useHq()
+  const state = useLoad(
+    `evidence:${startupId}`,
+    async () => {
+      const [decisions, links] = await Promise.all([hqApi.list("decisions", { startup_id: startupId }), hqApi.links({ startup_id: startupId })])
+      return { decided: new Set(decisions.map((d) => d.experiment_id)), evidence: links.filter((l) => l.experiment_id).length }
+    },
+    hq.rev,
+  )
+  const waiting = state.data ? records.filter((r) => ["failed", "inconclusive"].includes(String(r.status)) && !state.data!.decided.has(r.id)).length : 0
+  return (
+    <div className="space-y-1.5">
+      <Counts records={records} by="status" options={EXPERIMENT_STATUSES} note={waiting ? `Needs a decision: ${waiting}` : undefined} />
+      {state.data ? <p className="text-xs text-ink-3">Evidence collected: {state.data.evidence}</p> : null}
+    </div>
+  )
+}
+
+/** Is finding customers moving? Everyone who reached a step counts at that step. */
+export function CrmDashboard({ startupId }: { startupId: string | null }) {
+  const hq = useHq()
+  const today = todayIn(hq.planner.tz)
+  const state = useLoad(
+    `crm:${startupId}`,
+    async () => {
+      const [customers, opportunities] = await Promise.all([hqApi.list("customers", { startup_id: startupId }), hqApi.list("opportunities", { startup_id: startupId })])
+      return { customers, opportunities }
+    },
+    hq.rev,
+  )
+  if (!state.data) return state.error ? <p className="text-sm text-danger">{state.error}</p> : null
+  const { customers, opportunities } = state.data
+  const order = PIPELINE.map((o) => o.value)
+  const closed = ["won", "lost", "not_interested"]
+  // Lost and not-interested people were contacted, but how far they got before that is not known.
+  const reached = (step: string, andClosed = false) =>
+    customers.filter((c) => {
+      const stage = String(c.stage)
+      if (stage === "lost" || stage === "not_interested") return andClosed
+      return order.indexOf(stage) >= order.indexOf(step)
+    }).length
+  const month = addDays(today, -30)
+  const numbers: [string, number][] = [
+    ["Leads", customers.length],
+    ["New, 30 days", customers.filter((c) => String(c.created_at) >= month).length],
+    ["Contacted", reached("contacted", true)],
+    ["Responded", reached("responded")],
+    ["Discovery calls", reached("discovery_scheduled")],
+    ["Active opportunities", opportunities.filter((o) => !closed.includes(String(o.stage))).length],
+    ["Won opportunities", opportunities.filter((o) => o.stage === "won").length],
+    ["Lost opportunities", opportunities.filter((o) => o.stage === "lost" || o.stage === "not_interested").length],
+    ["Follow-ups due", customers.filter((c) => c.next_follow_up_on && String(c.next_follow_up_on) <= today && !closed.includes(String(c.stage))).length],
+  ]
+  return (
+    <dl className={`${card} grid grid-cols-3 gap-px overflow-hidden bg-line sm:grid-cols-5 lg:grid-cols-9`}>
+      {numbers.map(([name, n]) => (
+        <div key={name} className="flex flex-col-reverse justify-end bg-panel p-2">
+          <dt className="text-xs text-ink-3">{name}</dt>
+          <dd className="text-lg font-semibold tabular-nums">{n}</dd>
+        </div>
+      ))}
+    </dl>
+  )
 }
 
 /** Open opportunities per currency: the full value, and the value weighted by each one's probability. */
@@ -121,8 +188,12 @@ export function OpportunitySummary({ records }: { records: HqRecord[] }) {
   )
 }
 
-/** Totals and the last six months, one table per currency; currencies are never added together. */
+/**
+ * Totals, the last six months and (across startups) each startup, one table per currency; currencies are never added
+ * together. Net cash movement is money in (revenue and investment) less money out.
+ */
 export function MoneySummary({ records }: { records: HqRecord[] }) {
+  const hq = useHq()
   const currencies = [...new Set(records.map((r) => String(r.currency)))].sort()
   const months = [...new Set(records.map((r) => String(r.happened_on).slice(0, 7)))].sort().reverse().slice(0, 6)
   const sum = (list: HqRecord[], kind: string) => list.filter((r) => r.kind === kind).reduce((n, r) => n + Math.round(Number(r.amount) * 100), 0) / 100
@@ -130,9 +201,11 @@ export function MoneySummary({ records }: { records: HqRecord[] }) {
     <div className="space-y-3">
       {currencies.map((currency) => {
         const mine = records.filter((r) => r.currency === currency)
+        const startups = [...new Set(mine.map((r) => String(r.startup_id)))]
         const rows = [
           { name: "All time", list: mine },
           ...months.map((m) => ({ name: monthText(m), list: mine.filter((r) => String(r.happened_on).startsWith(m)) })).filter((x) => x.list.length),
+          ...(startups.length > 1 ? startups.map((id) => ({ name: hq.startupName(id), list: mine.filter((r) => r.startup_id === id) })) : []),
         ]
         return (
           <div key={currency} className={`${card} overflow-x-auto`}>
@@ -144,6 +217,7 @@ export function MoneySummary({ records }: { records: HqRecord[] }) {
                   <th className="px-3 py-2 text-right font-medium">Expenses</th>
                   <th className="px-3 py-2 text-right font-medium">Revenue − expenses</th>
                   <th className="px-3 py-2 text-right font-medium">Investment</th>
+                  <th className="px-3 py-2 text-right font-medium">Net cash movement</th>
                 </tr>
               </thead>
               <tbody className="tabular-nums">
@@ -154,6 +228,7 @@ export function MoneySummary({ records }: { records: HqRecord[] }) {
                     <td className="px-3 py-1.5 text-right">{formatMoney(sum(row.list, "expense"), currency)}</td>
                     <td className="px-3 py-1.5 text-right">{formatMoney(Math.round((sum(row.list, "revenue") - sum(row.list, "expense")) * 100) / 100, currency)}</td>
                     <td className="px-3 py-1.5 text-right">{formatMoney(sum(row.list, "investment"), currency)}</td>
+                    <td className="px-3 py-1.5 text-right">{formatMoney(Math.round((sum(row.list, "revenue") + sum(row.list, "investment") - sum(row.list, "expense")) * 100) / 100, currency)}</td>
                   </tr>
                 ))}
               </tbody>
