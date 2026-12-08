@@ -2,6 +2,8 @@
  * OpenAPI 3.1 description of the /v1 API. Served at /v1/openapi.json. A unit test checks that every route file
  * under src/app/v1 has a matching path here, so the document cannot silently fall behind the code.
  */
+import { RESOURCE_KEYS } from "@/lib/hq/schema"
+
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` })
 const json = (schema: object, description = "OK") => ({ description, content: { "application/json": { schema } } })
 const err = { $ref: "#/components/responses/Error" }
@@ -29,8 +31,71 @@ export const openapi = {
     { name: "Account" },
     { name: "Calendar and tasks" },
     { name: "Email" },
+    { name: "Startup HQ" },
   ],
   paths: {
+    "/v1/hq/schema": { get: { tags: ["Startup HQ"], summary: "Fields and choices for every record type", responses: { 200: json({ type: "object" }), ...errors } } },
+    "/v1/hq/overview": {
+      get: {
+        tags: ["Startup HQ"],
+        summary: "Counts, needs attention, priorities, upcoming milestones, recent history",
+        parameters: [
+          { name: "today", in: "query", schema: { type: "string", format: "date" } },
+          { name: "tz", in: "query", schema: { type: "string", default: "Asia/Kolkata" } },
+        ],
+        responses: { 200: json({ type: "object" }), ...errors },
+      },
+    },
+    "/v1/hq/search": {
+      get: {
+        tags: ["Startup HQ"],
+        summary: "Search HQ records, startup tasks and linked captures",
+        parameters: [
+          { name: "q", in: "query", required: true, schema: { type: "string", maxLength: 100 } },
+          { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
+        ],
+        responses: { 200: json({ type: "object" }), ...errors },
+      },
+    },
+    "/v1/hq/links": {
+      get: {
+        tags: ["Startup HQ"],
+        summary: "Captures attached to HQ records",
+        parameters: ["startup_id", "item_id", "project_id", "customer_id", "experiment_id", "decision_id", "finance_id", "entry_id", "category"].map((name) => ({ name, in: "query", schema: { type: "string" } })),
+        responses: { 200: json({ type: "object" }), ...errors },
+      },
+      post: { tags: ["Startup HQ"], summary: "Attach a capture (idempotent)", requestBody: body({ type: "object", required: ["item_id"] }), responses: { 200: json({ type: "object" }, "Already linked"), 201: json({ type: "object" }, "Linked"), ...errors } },
+    },
+    "/v1/hq/links/{id}": {
+      parameters: [idParam()],
+      patch: { tags: ["Startup HQ"], summary: "Change category or pin", requestBody: body({ type: "object" }), responses: { 200: json({ type: "object" }), ...errors } },
+      delete: { tags: ["Startup HQ"], summary: "Detach (the capture stays)", responses: { 204: { description: "Detached" }, ...errors } },
+    },
+    "/v1/hq/activity": {
+      get: {
+        tags: ["Startup HQ"],
+        summary: "History and comments",
+        parameters: ["startup_id", "entity_id", "limit"].map((name) => ({ name, in: "query", schema: { type: "string" } })),
+        responses: { 200: json({ type: "object" }), ...errors },
+      },
+      post: { tags: ["Startup HQ"], summary: "Add a comment", requestBody: body({ type: "object", required: ["startup_id", "entity", "entity_id", "summary"] }), responses: { 201: json({ type: "object" }), ...errors } },
+    },
+    "/v1/hq/{resource}": {
+      parameters: [{ name: "resource", in: "path", required: true, schema: { type: "string", enum: RESOURCE_KEYS } }],
+      get: {
+        tags: ["Startup HQ"],
+        summary: "List records, newest first",
+        parameters: ["startup_id", "project_id", "customer_id", "metric_id", "status", "q", "deleted", "limit", "cursor"].map((name) => ({ name, in: "query", schema: { type: "string" } })),
+        responses: { 200: json({ type: "object", properties: { records: { type: "array", items: { type: "object" } }, next_cursor: { type: ["string", "null"] } } }), ...errors },
+      },
+      post: { tags: ["Startup HQ"], summary: "Create (idempotent when `id` is sent); fields per GET /v1/hq/schema", requestBody: body({ type: "object" }), responses: { 200: json({ type: "object" }, "Already existed"), 201: json({ type: "object" }, "Created"), ...errors } },
+    },
+    "/v1/hq/{resource}/{id}": {
+      parameters: [{ name: "resource", in: "path", required: true, schema: { type: "string", enum: RESOURCE_KEYS } }, idParam()],
+      get: { tags: ["Startup HQ"], summary: "One record", responses: { 200: json({ type: "object" }), ...errors } },
+      patch: { tags: ["Startup HQ"], summary: "Change fields (send `base_version`); `deleted: false` restores", requestBody: body({ type: "object" }), responses: { 200: json({ type: "object" }), 409: err, ...errors } },
+      delete: { tags: ["Startup HQ"], summary: "Move to the bin (90 days)", responses: { 200: json({ type: "object" }), ...errors } },
+    },
     "/v1/items": {
       get: {
         tags: ["Items"],

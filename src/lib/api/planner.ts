@@ -42,6 +42,12 @@ const entryFields = {
   position: z.number().finite(),
   source_item_id: z.uuid().nullable(),
   external_id: z.string().max(500).nullable(),
+  startup_id: z.uuid().nullable(),
+  project_id: z.uuid().nullable(),
+  work_status: z.enum(["backlog", "todo", "in_progress", "blocked", "review", "completed", "cancelled"]),
+  priority: z.enum(["low", "medium", "high", "urgent"]).nullable(),
+  planned_start: wallDate.nullable(),
+  labels: z.array(z.string().trim().min(1).max(40)).max(10),
 }
 
 export const createEntrySchema = z.object({
@@ -68,6 +74,12 @@ export const createEntrySchema = z.object({
   position: entryFields.position.optional(),
   source_item_id: entryFields.source_item_id.optional(),
   external_id: entryFields.external_id.optional(),
+  startup_id: entryFields.startup_id.optional(),
+  project_id: entryFields.project_id.optional(),
+  work_status: entryFields.work_status.optional(),
+  priority: entryFields.priority.optional(),
+  planned_start: entryFields.planned_start.optional(),
+  labels: entryFields.labels.optional(),
 })
 export type CreateEntryInput = z.infer<typeof createEntrySchema>
 
@@ -171,6 +183,37 @@ export function listFor(lists: PlannerList[], kind: EntryKind, listId: string | 
   return defaultListId(lists, kind)
 }
 
+/** The startup a task will belong to: its project's, else the one named. */
+export async function startupOf(db: SupabaseClient, input: { startup_id?: string | null; project_id?: string | null }): Promise<string | null> {
+  if (input.project_id) {
+    const { data, error } = await db.from("hq_projects").select("startup_id").eq("id", input.project_id).maybeSingle()
+    if (error) throw fromDb(error, "Project not found")
+    if (!data) throw new ApiError("not_found", "Project not found")
+    return data.startup_id as string
+  }
+  return input.startup_id ?? null
+}
+
+/** The startup's own task list, made the first time one of its tasks needs it. */
+export async function listForStartup(db: SupabaseClient, startupId: string, lists: PlannerList[]): Promise<string | null> {
+  const { data: startup, error } = await db.from("hq_startups").select("name,list_id").eq("id", startupId).maybeSingle()
+  if (error) throw fromDb(error, "Startup not found")
+  if (!startup) throw new ApiError("not_found", "Startup not found")
+  if (startup.list_id && lists.some((l) => l.id === startup.list_id && l.kind === "tasks")) return startup.list_id as string
+  const name = (startup.name as string).trim().slice(0, 80)
+  const same = (all: PlannerList[]) => all.find((l) => l.kind === "tasks" && !l.is_default && l.name.toLowerCase() === name.toLowerCase())
+  let list = same(lists)
+  if (!list) {
+    const made = await db.from("planner_lists").insert({ kind: "tasks", name, color: LIST_COLORS[2] }).select(LIST_COLUMNS).single()
+    if (made.error && made.error.code !== "23505") throw fromDb(made.error)
+    list = (made.data as unknown as PlannerList | null) ?? same(await readLists(db))
+  }
+  if (!list) return defaultListId(lists, "task")
+  const { error: ue } = await db.from("hq_startups").update({ list_id: list.id }).eq("id", startupId)
+  if (ue) throw fromDb(ue)
+  return list.id
+}
+
 /** Insert row for a create request. */
 export function rowFromCreate(input: CreateEntryInput, lists: PlannerList[]) {
   const timing = normaliseTiming({
@@ -199,6 +242,20 @@ export function rowFromCreate(input: CreateEntryInput, lists: PlannerList[]) {
     position: input.position ?? Date.now() / 1000,
     source_item_id: input.source_item_id ?? null,
     external_id: input.external_id ?? null,
+    ...hqFields(input),
+  }
+}
+
+/**
+ * Startup HQ columns, only when the request names them. The calendar import writes many rows at once through here, and
+ * a column that is absent keeps its value, while an explicit empty one would unlink a startup task on re-import.
+ */
+function hqFields(input: CreateEntryInput) {
+  if (input.kind !== "task") return {}
+  const keys = ["startup_id", "project_id", "work_status", "priority", "planned_start"] as const
+  return {
+    ...Object.fromEntries(keys.filter((k) => input[k] !== undefined).map((k) => [k, input[k]])),
+    ...(input.labels ? { labels: [...new Set(input.labels)] } : {}),
   }
 }
 
@@ -229,8 +286,15 @@ export async function patchEntry(
     start_date: input.start_date !== undefined ? input.start_date : cur.start_date,
     end_date: input.end_date !== undefined ? input.end_date : cur.end_date,
   })
+  // For startup tasks the status and the "done" tick are one thing; route both through the same completion code, so a
+  // repeating task still gets its next copy.
+  let completed = input.completed
+  if (completed === undefined && input.work_status !== undefined) {
+    if (input.work_status === "completed") completed = true
+    else if (input.work_status !== "cancelled" && cur.completed_at) completed = false
+  }
   const patch: Record<string, unknown> = { ...timing }
-  for (const k of ["title", "notes", "location", "time_zone", "rrule", "exdates", "color", "starred", "position", "source_item_id", "external_id", "parent_id"] as const) {
+  for (const k of ["title", "notes", "location", "time_zone", "rrule", "exdates", "color", "starred", "position", "source_item_id", "external_id", "parent_id", "startup_id", "project_id", "work_status", "priority", "planned_start", "labels"] as const) {
     if (input[k] !== undefined) patch[k] = input[k]
   }
   if (input.reminders !== undefined) patch.reminders = [...new Set(input.reminders)].sort((a, b) => a - b)
@@ -241,10 +305,14 @@ export async function patchEntry(
   if (input.deleted === true) patch.deleted_at = new Date().toISOString()
 
   let nextRow: Record<string, unknown> | null = null
-  if (input.completed !== undefined) {
-    patch.completed_at = input.completed ? (cur.completed_at ?? new Date().toISOString()) : null
+  if (input.work_status === "cancelled") {
+    patch.rrule = null
+    patch.exdates = []
+  }
+  if (completed !== undefined) {
+    patch.completed_at = completed ? (cur.completed_at ?? new Date().toISOString()) : null
     const rule = (patch.rrule !== undefined ? patch.rrule : cur.rrule) as string | null
-    if (input.completed && !cur.completed_at && kind === "task" && rule) {
+    if (completed && !cur.completed_at && kind === "task" && rule) {
       const n = nextAfterCurrent({ ...cur, ...timing, rrule: rule, time_zone: (patch.time_zone as string | null | undefined) ?? cur.time_zone }, "UTC")
       if (n) {
         nextRow = {
@@ -262,6 +330,10 @@ export async function patchEntry(
           starred: (patch.starred as boolean | undefined) ?? cur.starred,
           position: cur.position,
           source_item_id: cur.source_item_id,
+          startup_id: patch.startup_id !== undefined ? patch.startup_id : cur.startup_id,
+          project_id: patch.project_id !== undefined ? patch.project_id : cur.project_id,
+          priority: patch.priority !== undefined ? patch.priority : cur.priority,
+          labels: (patch.labels as string[] | undefined) ?? cur.labels ?? [],
         }
       }
       // The finished one no longer repeats; the copy carries the rule on.

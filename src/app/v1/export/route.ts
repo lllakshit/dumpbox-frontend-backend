@@ -2,7 +2,9 @@ import { z } from "zod"
 import { requireUser } from "@/lib/api/auth"
 import { BUCKET } from "@/lib/api/files"
 import { fromDb, handler, ok, searchParams } from "@/lib/api/http"
+import { fetchAll } from "@/lib/api/hq"
 import { ITEM_SELECT, toApiItem, type ItemRow } from "@/lib/api/items"
+import { ENTRY_COLUMNS } from "@/lib/planner/types"
 import { viaProxy } from "@/lib/env"
 
 const PAGE = 500
@@ -10,7 +12,7 @@ const LINK_SECONDS = 24 * 60 * 60
 
 /**
  * GET /v1/export?page=0 — everything in the account as JSON, in pages of 500 items (trash included) so each
- * response stays small. Page 0 also carries tags and collections. Keep reading while `next_page` is not null.
+ * response stays small. Page 0 also carries tags, collections and Startup HQ. Keep reading while `next_page` is not null.
  * File details include download links valid for 24 hours.
  */
 export const GET = handler(async (request: Request) => {
@@ -43,7 +45,15 @@ export const GET = handler(async (request: Request) => {
 
   let tags: unknown[] | undefined
   let collections: unknown[] | undefined
+  let startupHq: Record<string, unknown[]> | undefined
   if (page === 0) {
+    const everything = (table: string) => fetchAll<Record<string, unknown>>((from, to) => db.from(table).select("*").order("id").range(from, to))
+    startupHq = {}
+    for (const table of ["hq_startups", "hq_projects", "hq_milestones", "hq_customers", "hq_interactions", "hq_opportunities", "hq_experiments", "hq_decisions", "hq_metrics", "hq_metric_values", "hq_finance", "hq_links", "hq_activity"]) {
+      startupHq[table.slice(3)] = (await everything(table)).map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => key !== "user_id")))
+    }
+    startupHq.tasks = await fetchAll((from, to) => db.from("planner_entries").select(ENTRY_COLUMNS).not("startup_id", "is", null).order("id").range(from, to))
+
     const [t, c] = await Promise.all([
       db.from("tags").select("id,name,color,created_at").order("name"),
       db.from("collections").select("id,name,description,created_at").order("name"),
@@ -64,6 +74,6 @@ export const GET = handler(async (request: Request) => {
       const item = toApiItem(r)
       return { ...item, files: item.files.map((f) => ({ ...f, download_url: links.get(paths.get(f.id) ?? "") ?? null })) }
     }),
-    ...(tags ? { tags, collections } : {}),
+    ...(tags ? { tags, collections, startup_hq: startupHq } : {}),
   })
 })
