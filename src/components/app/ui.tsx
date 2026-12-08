@@ -2,22 +2,33 @@
 import { useEffect, useRef, type ReactNode } from "react"
 import { Icon } from "./icons"
 
+/** Open dialogs, oldest first: Escape belongs to the one on top. */
+const openModals: object[] = []
+
 /** Accessible modal: focus moves in, Escape and the backdrop close it, focus returns on close. */
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Kept in a ref so a new function from the parent does not re-run the effect and steal focus mid-typing.
+  const close = useRef(onClose)
   useEffect(() => {
+    close.current = onClose
+  })
+  useEffect(() => {
+    const me = {}
+    openModals.push(me)
     const prev = document.activeElement as HTMLElement | null
     const first = ref.current?.querySelector<HTMLElement>("input,textarea,select,button:not([data-close])")
     first?.focus()
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose()
+      if (e.key === "Escape" && openModals[openModals.length - 1] === me) close.current()
     }
     window.addEventListener("keydown", onKey)
     return () => {
+      openModals.splice(openModals.indexOf(me), 1)
       window.removeEventListener("keydown", onKey)
       prev?.focus()
     }
-  }, [onClose])
+  }, [])
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div

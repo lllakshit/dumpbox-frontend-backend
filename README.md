@@ -18,6 +18,7 @@ Storage, Realtime). The site deploys to **Vercel**.
 | Search | Full text with prefix matching and typo tolerance across text, link details, place names, tag and file names; filters by type, tag, collection, starred, dates; highlighted snippets |
 | Sync | Realtime nudge + `/v1/changes` pull; offline capture queue (web) with exactly-once retry |
 | Sharing | Private links for an item or a collection, expiry, download on/off, open counts, revoke |
+| Startup HQ | Startups, projects, tasks, customers, experiments, decisions, metrics, money, linked documents. See [docs/STARTUP-HQ.md](docs/STARTUP-HQ.md) |
 | Account | Profile, usage, JSON export, delete account |
 
 Not built yet (by agreement): AI features (OCR, semantic search, Q&A, tagging, summaries), end-to-end encrypted vaults,

@@ -2,7 +2,7 @@
 -- history, overview/search privacy and account deletion.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(37);
+select plan(39);
 
 insert into auth.users (id, email, aud, role) values
   ('55555555-5555-5555-5555-555555555555', 'ha@test.dev', 'authenticated', 'authenticated'),
@@ -68,6 +68,7 @@ update public.hq_startups set stage = 'validation', status = 'active' where id =
 select ok(exists (select 1 from public.hq_activity where action = 'status' and summary like 'Alpha (stage: idea → validation, status: not started → active)'), 'stage and status changes are logged');
 select is((public.hq_overview('2026-12-09') -> 'startups' ->> 'active')::int, 1, 'overview counts active startups');
 select ok(public.hq_overview('2026-12-09') -> 'attention' @> '[{"entity":"customer","reason":"Follow-up overdue"}]'::jsonb, 'overdue follow-up needs attention');
+select is((public.hq_overview('2026-12-09', 'Asia/Kolkata', 'a0000000-0000-0000-0000-000000000002') -> 'customers' ->> 'total')::int, 0, 'one startup''s overview counts only its own records');
 select ok(exists (select 1 from public.hq_search('demo') where entity = 'interaction'), 'search finds a conversation');
 select ok(exists (select 1 from public.hq_search('per seat') where entity = 'document'), 'search finds a linked note');
 select is((select count(*)::int from public.hq_search('%')), 0, 'a wildcard is searched literally');
@@ -77,6 +78,7 @@ select set_config('request.jwt.claims', '{"sub":"66666666-6666-6666-6666-6666666
 select is((select count(*)::int from public.hq_startups) + (select count(*)::int from public.hq_customers) + (select count(*)::int from public.hq_activity) + (select count(*)::int from public.hq_links), 0, 'other user sees no rows');
 select is((public.hq_overview('2026-12-09') -> 'startups' ->> 'total')::int, 0, 'other user''s overview is empty');
 select is((select count(*)::int from public.hq_search('Alpha')), 0, 'other user finds nothing');
+select is((public.hq_overview('2026-12-09', 'Asia/Kolkata', 'a0000000-0000-0000-0000-000000000001') -> 'startups' ->> 'total')::int, 0, 'asking for another user''s startup gives nothing');
 select throws_ok($$ insert into public.hq_projects (startup_id, name) values ('a0000000-0000-0000-0000-000000000001', 'sneaky') $$, '42501', null, 'cannot add to another user''s startup');
 select throws_ok($$ insert into public.hq_interactions (customer_id, summary) values ('c0000000-0000-0000-0000-000000000001', 'sneaky') $$, '42501', null, 'cannot log against another user''s customer');
 select throws_ok($$ insert into public.planner_entries (kind, title, startup_id) values ('task', 'sneaky', 'a0000000-0000-0000-0000-000000000001') $$, '42501', null, 'cannot attach a task to another user''s startup');

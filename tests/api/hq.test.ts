@@ -181,6 +181,16 @@ describe("customers, evidence and money", () => {
     expect(o.activity.length).toBeGreaterThan(3)
   })
 
+  it("narrows the overview to one startup, and never to someone else's", async () => {
+    const one = (await A("GET", `/v1/hq/overview?today=2026-12-09&startup_id=${other.id}`)).json.overview
+    expect(one.startups.total).toBe(1)
+    expect(one.customers.total).toBe(0)
+    expect(one.activity.every((a: Json) => a.startup_id === other.id)).toBe(true)
+    const theirs = (await B("GET", `/v1/hq/overview?startup_id=${startup.id}`)).json.overview
+    expect(theirs.startups.total).toBe(0)
+    expect(theirs.activity).toEqual([])
+  })
+
   it("links captures without copying them, and detaching keeps the capture", async () => {
     const item = (await A("POST", "/v1/items", { type: "note", title: "Competitor pricing", body: "x".repeat(900) })).json.item
     const first = await A("POST", "/v1/hq/links", { item_id: item.id, startup_id: startup.id, category: "competitor_research" })

@@ -4,6 +4,8 @@ import { describeRule, formatRule, parseRule, rulePresets, WD, type Rule } from 
 import { addDays, diffDays, fromWall, isTimeZone, minutesOf, timeFromMinutes, toWall, todayIn, weekday, zoneOffsetMinutes } from "@/lib/planner/time"
 import { REMINDER_CHOICES, reminderLabel, type Entry, type EntryKind, type PlannerList } from "@/lib/planner/types"
 import type { Planner } from "@/lib/client/planner"
+import { hqApi, useLoad } from "@/lib/client/hq"
+import { PRIORITIES, TASK_STATUSES } from "@/lib/hq/schema"
 import { occurrenceDate, shiftExdates, splitSeries } from "@/lib/planner/series"
 import { Button, Modal } from "../app/ui"
 import { Icon } from "../app/icons"
@@ -35,6 +37,12 @@ type Form = {
   color: string | null
   starred: boolean
   completed: boolean
+  startupId: string
+  projectId: string
+  workStatus: string
+  priority: string
+  plannedStart: string
+  labels: string
 }
 
 const COLORS = [null, "#3a5bd9", "#1e8a52", "#c0392b", "#d97706", "#8e44ad", "#0e7490", "#db2777", "#4b5563"]
@@ -110,7 +118,38 @@ function initialForm(t: EditorTarget, p: Planner): Form {
     color: src?.color ?? null,
     starred: Boolean(src?.starred),
     completed: Boolean(src?.completed_at),
+    startupId: src?.startup_id ?? "",
+    projectId: src?.project_id ?? "",
+    workStatus: src?.work_status ?? (src?.completed_at ? "completed" : "todo"),
+    priority: src?.priority ?? "medium",
+    plannedStart: src?.planned_start ?? "",
+    labels: (src?.labels ?? []).join(", "),
   }
+}
+
+/**
+ * Startup HQ fields to send. Only what changed (or, for a new task, what a startup task needs), so saving a
+ * personal task never touches them.
+ */
+function hqBody(f: Form, before: Form | null): Record<string, unknown> {
+  if (f.kind !== "task") return {}
+  const all = {
+    startup_id: f.startupId || null,
+    project_id: f.projectId || null,
+    work_status: f.workStatus,
+    priority: f.priority,
+    planned_start: f.plannedStart || null,
+    labels: [...new Set(f.labels.split(",").map((l) => l.trim().slice(0, 40)).filter(Boolean))].slice(0, 10),
+  }
+  if (!before) return f.startupId ? all : {}
+  const changed: Record<string, unknown> = {}
+  if (f.startupId !== before.startupId) changed.startup_id = all.startup_id
+  if (f.projectId !== before.projectId || f.startupId !== before.startupId) changed.project_id = all.project_id
+  if (f.startupId && (f.workStatus !== before.workStatus || !before.startupId)) changed.work_status = all.work_status
+  if (f.priority !== before.priority) changed.priority = all.priority
+  if (f.plannedStart !== before.plannedStart) changed.planned_start = all.planned_start
+  if (f.labels !== before.labels) changed.labels = all.labels
+  return changed
 }
 
 /** Request body from the form. */
@@ -142,6 +181,7 @@ function bodyOf(f: Form): Record<string, unknown> {
 
 export function EntryEditor({ target, planner, onClose }: { target: EditorTarget; planner: Planner; onClose: () => void }) {
   const [f, setF] = useState<Form>(() => initialForm(target, planner))
+  const [before] = useState<Form>(() => f)
   const [busy, setBusy] = useState(false)
   const [scope, setScope] = useState<null | "save" | "delete">(null)
   const [customRepeat, setCustomRepeat] = useState(false)
@@ -153,6 +193,10 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
   const lists = planner.lists.filter((l) => l.kind === (f.kind === "event" ? "calendar" : "tasks"))
   const presets = useMemo(() => rulePresets(f.startDate), [f.startDate])
   const presetMatch = presets.find((p) => p.rrule === f.rrule)
+  const startups = useLoad(f.kind === "task" ? "editor-startups" : null, () => hqApi.list("startups"))
+  const projects = useLoad(f.kind === "task" && f.startupId ? `editor-projects:${f.startupId}` : null, () => hqApi.list("projects", { startup_id: f.startupId }))
+  // A new startup task with no list picked goes into that startup's list.
+  const autoList = isNew && f.kind === "task" && Boolean(f.startupId) && f.listId === before.listId
 
   const setStart = (date: string, time?: string) => {
     // Moving the start moves the end with it (keeps the length), like Google Calendar.
@@ -188,12 +232,14 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
       return
     }
     setBusy(true)
-    const body = bodyOf(f)
+    const body = { ...bodyOf(f), ...hqBody(f, isNew ? null : before) }
+    if (autoList) body.list_id = null
     let ok = true
     if (isNew) {
       ok = Boolean(await planner.create({ ...body, ...(target.draft?.source_item_id ? { source_item_id: target.draft.source_item_id } : {}), ...(target.draft?.parent_id ? { parent_id: target.draft.parent_id } : {}), completed: f.completed || undefined }))
     } else if (!repeating || mode === "all") {
-      let patch: Record<string, unknown> = { ...body, completed: f.kind === "task" ? f.completed : undefined }
+      // For a startup task the status says whether it is done, so the tick is not sent beside a new status.
+      let patch: Record<string, unknown> = { ...body, completed: f.kind !== "task" || "work_status" in body ? undefined : f.completed }
       if (repeating && target.occurrence) {
         // "All events": shift the whole series (and its skipped dates) by how far this occurrence moved.
         const occ = target.occurrence
@@ -384,7 +430,8 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
             <label htmlFor="ed-list" className={label}>
               {f.kind === "event" ? "Calendar" : "List"}
             </label>
-            <select id="ed-list" className={field} value={f.listId} onChange={(e) => set({ listId: e.target.value })}>
+            <select id="ed-list" className={field} value={autoList ? "" : f.listId} onChange={(e) => set({ listId: e.target.value || before.listId })}>
+              {autoList ? <option value="">Startup’s own list</option> : null}
               {lists.map((l: PlannerList) => (
                 <option key={l.id} value={l.id}>
                   {l.name}
@@ -399,6 +446,80 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
             <input id="ed-loc" value={f.location} onChange={(e) => set({ location: e.target.value })} maxLength={1000} placeholder="Add location" className={field} />
           </div>
         </div>
+
+        {f.kind === "task" && (f.startupId || startups.data?.length) ? (
+          <fieldset className="grid gap-3 rounded-xl border border-line p-3 sm:grid-cols-2">
+            <legend className="px-1 text-xs font-medium text-ink-2">Startup HQ</legend>
+            <div className="sm:col-span-2">
+              <label htmlFor="ed-startup" className={label}>
+                Startup
+              </label>
+              <select id="ed-startup" className={field} value={f.startupId} onChange={(e) => set({ startupId: e.target.value, projectId: "" })}>
+                <option value="">Not a startup task</option>
+                {f.startupId && !startups.data?.some((s) => s.id === f.startupId) ? <option value={f.startupId}>Current startup</option> : null}
+                {(startups.data ?? []).map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {String(s.name)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {f.startupId ? (
+              <>
+                <div>
+                  <label htmlFor="ed-project" className={label}>
+                    Project
+                  </label>
+                  <select id="ed-project" className={field} value={f.projectId} onChange={(e) => set({ projectId: e.target.value })}>
+                    <option value="">No project</option>
+                    {f.projectId && !projects.data?.some((p) => p.id === f.projectId) ? <option value={f.projectId}>Current project</option> : null}
+                    {(projects.data ?? []).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {String(p.name)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="ed-status" className={label}>
+                    Status
+                  </label>
+                  <select id="ed-status" className={field} value={f.workStatus} onChange={(e) => set({ workStatus: e.target.value, completed: e.target.value === "completed" || e.target.value === "cancelled" })}>
+                    {TASK_STATUSES.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="ed-priority" className={label}>
+                    Priority
+                  </label>
+                  <select id="ed-priority" className={field} value={f.priority} onChange={(e) => set({ priority: e.target.value })}>
+                    {PRIORITIES.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="ed-planned" className={label}>
+                    Planned start
+                  </label>
+                  <input id="ed-planned" type="date" className={field} value={f.plannedStart} onChange={(e) => set({ plannedStart: e.target.value })} />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="ed-labels" className={label}>
+                    Labels
+                  </label>
+                  <input id="ed-labels" className={field} value={f.labels} onChange={(e) => set({ labels: e.target.value })} placeholder="Comma separated, e.g. design, launch" maxLength={450} />
+                </div>
+              </>
+            ) : null}
+          </fieldset>
+        ) : null}
 
         <div>
           <label htmlFor="ed-notes" className={label}>
@@ -431,7 +552,7 @@ export function EntryEditor({ target, planner, onClose }: { target: EditorTarget
               </label>
               {!isNew ? (
                 <label className="inline-flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={f.completed} onChange={(e) => set({ completed: e.target.checked })} /> Done
+                  <input type="checkbox" checked={f.completed} onChange={(e) => set({ completed: e.target.checked, workStatus: e.target.checked ? "completed" : "todo" })} /> Done
                 </label>
               ) : null}
             </>

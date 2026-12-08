@@ -304,6 +304,12 @@ export function usePlanner(userId: string | null, notify: (text: string, tone?: 
         version: 0,
         created_at: now,
         updated_at: now,
+        startup_id: (body.startup_id as string) ?? null,
+        project_id: (body.project_id as string) ?? null,
+        work_status: (body.work_status as string) ?? (body.startup_id ? "todo" : null),
+        priority: (body.priority as string) ?? null,
+        planned_start: (body.planned_start as string) ?? null,
+        labels: (body.labels as string[]) ?? [],
       }
       apply([draft])
       try {
@@ -313,6 +319,8 @@ export function usePlanner(userId: string | null, notify: (text: string, tone?: 
         entriesRef.current = m
         setEntries(m)
         persist()
+        // The first task of a startup makes its task list on the server: fetch it.
+        if (r.entry.startup_id) void sync()
         return r.entry
       } catch (e) {
         const m = new Map(entriesRef.current)
@@ -323,7 +331,7 @@ export function usePlanner(userId: string | null, notify: (text: string, tone?: 
         return null
       }
     },
-    [apply, notify, persist, tz],
+    [apply, notify, persist, sync, tz],
   )
 
   const update = useCallback(

@@ -49,4 +49,5 @@ export const Icon = {
   external: (p: SVGProps<SVGSVGElement>) => <I {...p}><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6" /></I>,
   briefcase: (p: SVGProps<SVGSVGElement>) => <I {...p}><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 12h18" /></I>,
   back: (p: SVGProps<SVGSVGElement>) => <I {...p}><path d="M15 5 8 12l7 7" /></I>,
+  rocket: (p: SVGProps<SVGSVGElement>) => <I {...p}><path d="M5 15c-1.5 1-2 5-2 5s4-.5 5-2" /><path d="M9 15 6 12c2-5 6-9 14-9 0 8-4 12-9 14z" /><circle cx="14.5" cy="8.5" r="1.5" /></I>,
 }

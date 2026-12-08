@@ -42,6 +42,7 @@ export const openapi = {
         parameters: [
           { name: "today", in: "query", schema: { type: "string", format: "date" } },
           { name: "tz", in: "query", schema: { type: "string", default: "Asia/Kolkata" } },
+          { name: "startup_id", in: "query", schema: { type: "string", format: "uuid" }, description: "Only this startup" },
         ],
         responses: { 200: json({ type: "object" }), ...errors },
       },

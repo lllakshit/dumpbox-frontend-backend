@@ -344,7 +344,8 @@ export const optionLabel = (list: Option[] | undefined, value: unknown) =>
 
 /** "INR 12,500" (Indian grouping for rupees). */
 export function formatMoney(amount: number, currency: string) {
-  return `${currency} ${new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", { maximumFractionDigits: 2 }).format(amount)}`
+  // Paise are shown in full (1,499.50) or not at all.
+  return `${currency} ${new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", { minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2 }).format(amount)}`
 }
 
 /** A record as the API returns it: the fields above plus these. */

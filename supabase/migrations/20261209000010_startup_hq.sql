@@ -669,7 +669,7 @@ $$;
 -- ---------------------------------------------------------------------------
 -- Overview and search (run as the caller, so row-level security applies)
 -- ---------------------------------------------------------------------------
-create or replace function public.hq_overview(p_today date, p_tz text default 'Asia/Kolkata')
+create or replace function public.hq_overview(p_today date, p_tz text default 'Asia/Kolkata', p_startup uuid default null)
 returns jsonb
 language sql
 stable
@@ -677,9 +677,10 @@ security invoker
 set search_path = ''
 as $$
 with s as (
-  select * from public.hq_startups where deleted_at is null
+  select * from public.hq_startups where deleted_at is null and (p_startup is null or id = p_startup)
 ), live as (
-  select id from s where status <> 'archived'
+  -- Archived startups drop out of the overall picture, but their own page still shows their work.
+  select id from s where status <> 'archived' or p_startup is not null
 ), t as (
   select e.*, coalesce(e.start_date, (e.start_at at time zone p_tz)::date) as due_on
   from public.planner_entries e
@@ -817,7 +818,7 @@ order by h.updated_at desc
 limit least(greatest(coalesce(p_limit, 50), 1), 100)
 $$;
 
-revoke all on function public.hq_overview(date, text) from public, anon;
-grant execute on function public.hq_overview(date, text) to authenticated;
+revoke all on function public.hq_overview(date, text, uuid) from public, anon;
+grant execute on function public.hq_overview(date, text, uuid) to authenticated;
 revoke all on function public.hq_search(text, integer) from public, anon;
 grant execute on function public.hq_search(text, integer) to authenticated;
