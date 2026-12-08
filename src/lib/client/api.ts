@@ -88,7 +88,7 @@ export const api = {
   deleteMe: () => call<void>("DELETE", "/v1/me", { confirm: "DELETE" }),
   /** Reads every export page and returns one document. */
   exportAll: async () => {
-    type Page = { next_page: number | null; items: unknown[]; tags?: unknown[]; collections?: unknown[]; exported_at: string }
+    type Page = { next_page: number | null; items: unknown[]; tags?: unknown[]; collections?: unknown[]; startup_hq?: unknown; exported_at: string }
     const first = await call<Page>("GET", "/v1/export?page=0")
     const items = [...first.items]
     let next = first.next_page
@@ -97,7 +97,7 @@ export const api = {
       items.push(...p.items)
       next = p.next_page
     }
-    return { format: "dumpbox-export", version: 1, exported_at: first.exported_at, items, tags: first.tags ?? [], collections: first.collections ?? [] }
+    return { format: "dumpbox-export", version: 1, exported_at: first.exported_at, items, tags: first.tags ?? [], collections: first.collections ?? [], startup_hq: first.startup_hq ?? null }
   },
 }
 

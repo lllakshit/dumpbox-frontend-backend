@@ -60,5 +60,13 @@ export const GET = handler(async (request: Request) => {
   const { data: purged, error: pe } = await admin.from("planner_entries").delete().lt("deleted_at", tombCutoff).select("id")
   if (pe) throw new ApiError("internal_error", "Could not remove old planner entries")
 
-  return ok({ removed_items: removedItems, removed_files: removedFiles, removed_planner_entries: purged?.length ?? 0 })
+  // Startup HQ records in the bin for 90 days. Startups first: their records go with them.
+  let removedHq = 0
+  for (const table of ["hq_startups", "hq_projects", "hq_milestones", "hq_customers", "hq_interactions", "hq_opportunities", "hq_experiments", "hq_decisions", "hq_metrics", "hq_metric_values", "hq_finance"]) {
+    const { data: gone, error: he } = await admin.from(table).delete().lt("deleted_at", tombCutoff).select("id")
+    if (he) throw new ApiError("internal_error", "Could not remove old Startup HQ records")
+    removedHq += gone?.length ?? 0
+  }
+
+  return ok({ removed_items: removedItems, removed_files: removedFiles, removed_planner_entries: purged?.length ?? 0, removed_hq: removedHq })
 })

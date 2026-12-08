@@ -42,6 +42,12 @@ const entryFields = {
   position: z.number().finite(),
   source_item_id: z.uuid().nullable(),
   external_id: z.string().max(500).nullable(),
+  startup_id: z.uuid().nullable(),
+  project_id: z.uuid().nullable(),
+  work_status: z.enum(["backlog", "todo", "in_progress", "blocked", "review", "completed", "cancelled"]),
+  priority: z.enum(["low", "medium", "high", "urgent"]).nullable(),
+  planned_start: wallDate.nullable(),
+  labels: z.array(z.string().trim().min(1).max(40)).max(10),
 }
 
 export const createEntrySchema = z.object({
@@ -68,6 +74,12 @@ export const createEntrySchema = z.object({
   position: entryFields.position.optional(),
   source_item_id: entryFields.source_item_id.optional(),
   external_id: entryFields.external_id.optional(),
+  startup_id: entryFields.startup_id.optional(),
+  project_id: entryFields.project_id.optional(),
+  work_status: entryFields.work_status.optional(),
+  priority: entryFields.priority.optional(),
+  planned_start: entryFields.planned_start.optional(),
+  labels: entryFields.labels.optional(),
 })
 export type CreateEntryInput = z.infer<typeof createEntrySchema>
 
@@ -171,6 +183,79 @@ export function listFor(lists: PlannerList[], kind: EntryKind, listId: string | 
   return defaultListId(lists, kind)
 }
 
+/** The startup a task will belong to: its project's, else the one named. */
+export async function startupOf(db: SupabaseClient, input: { startup_id?: string | null; project_id?: string | null }): Promise<string | null> {
+  if (input.project_id) {
+    const { data, error } = await db.from("hq_projects").select("startup_id").eq("id", input.project_id).maybeSingle()
+    if (error) throw fromDb(error, "Project not found")
+    if (!data) throw new ApiError("not_found", "Project not found")
+    return data.startup_id as string
+  }
+  return input.startup_id ?? null
+}
+
+/**
+ * The startup's own task list, made the first time one of its tasks needs it. A list that already holds your own tasks
+ * (or another startup's) is never taken over: renaming or archiving the startup would change it.
+ */
+export async function listForStartup(db: SupabaseClient, startupId: string, lists: PlannerList[]): Promise<string | null> {
+  const { data: startup, error } = await db.from("hq_startups").select("name,list_id,deleted_at").eq("id", startupId).maybeSingle()
+  if (error) throw fromDb(error, "Startup not found")
+  if (!startup) throw new ApiError("not_found", "Startup not found")
+  // A binned startup takes no new tasks (the database keeps the task as an ordinary one).
+  if (startup.deleted_at) return defaultListId(lists, "task")
+  if (startup.list_id && lists.some((l) => l.id === startup.list_id && l.kind === "tasks")) return startup.list_id as string
+  const base = (startup.name as string).trim()
+  let all = lists
+  for (const suffix of ["", " (startup)", " (startup 2)", " (startup 3)"]) {
+    const name = base.slice(0, 80 - suffix.length) + suffix
+    const same = () => all.find((l) => l.kind === "tasks" && l.name.toLowerCase() === name.toLowerCase())
+    let list = same()
+    if (!list) {
+      const made = await db.from("planner_lists").insert({ kind: "tasks", name, color: LIST_COLORS[2] }).select(LIST_COLUMNS).single()
+      if (made.error && made.error.code !== "23505") throw fromDb(made.error)
+      list = made.data as unknown as PlannerList | undefined
+      // Another request made it at the same moment.
+      if (!list) {
+        all = await readLists(db)
+        list = same()
+      }
+    }
+    if (!list || list.is_default || !(await isFree(db, list.id, startupId))) continue
+    const { error: ue } = await db.from("hq_startups").update({ list_id: list.id }).eq("id", startupId)
+    if (ue) throw fromDb(ue)
+    return list.id
+  }
+  return defaultListId(lists, "task")
+}
+
+/** True when no entry is in the list and no other startup uses it. */
+async function isFree(db: SupabaseClient, listId: string, startupId: string) {
+  const [entries, startups] = await Promise.all([
+    db.from("planner_entries").select("id", { count: "exact", head: true }).eq("list_id", listId),
+    db.from("hq_startups").select("id", { count: "exact", head: true }).eq("list_id", listId).neq("id", startupId),
+  ])
+  if (entries.error) throw fromDb(entries.error)
+  if (startups.error) throw fromDb(startups.error)
+  return !entries.count && !startups.count
+}
+
+/**
+ * Where a task goes when it moves to another startup (or leaves one): from the default list or its old startup's list
+ * to the new startup's own. A list you chose yourself is left alone.
+ */
+async function listAfterMove(db: SupabaseClient, cur: Row, startupId: string | null, lists: PlannerList[]): Promise<string | null> {
+  let old: string | null = null
+  if (cur.startup_id) {
+    const { data, error } = await db.from("hq_startups").select("list_id").eq("id", cur.startup_id).maybeSingle()
+    if (error) throw fromDb(error)
+    old = (data?.list_id as string | null) ?? null
+  }
+  const fallback = defaultListId(lists, "task")
+  if (cur.list_id && cur.list_id !== fallback && cur.list_id !== old) return cur.list_id
+  return startupId ? listForStartup(db, startupId, lists) : fallback
+}
+
 /** Insert row for a create request. */
 export function rowFromCreate(input: CreateEntryInput, lists: PlannerList[]) {
   const timing = normaliseTiming({
@@ -199,6 +284,20 @@ export function rowFromCreate(input: CreateEntryInput, lists: PlannerList[]) {
     position: input.position ?? Date.now() / 1000,
     source_item_id: input.source_item_id ?? null,
     external_id: input.external_id ?? null,
+    ...hqFields(input),
+  }
+}
+
+/**
+ * Startup HQ columns, only when the request names them. The calendar import writes many rows at once through here, and
+ * a column that is absent keeps its value, while an explicit empty one would unlink a startup task on re-import.
+ */
+function hqFields(input: CreateEntryInput) {
+  if (input.kind !== "task") return {}
+  const keys = ["startup_id", "project_id", "work_status", "priority", "planned_start"] as const
+  return {
+    ...Object.fromEntries(keys.filter((k) => input[k] !== undefined).map((k) => [k, input[k]])),
+    ...(input.labels ? { labels: [...new Set(input.labels)] } : {}),
   }
 }
 
@@ -229,22 +328,39 @@ export async function patchEntry(
     start_date: input.start_date !== undefined ? input.start_date : cur.start_date,
     end_date: input.end_date !== undefined ? input.end_date : cur.end_date,
   })
+  // For startup tasks the status and the "done" tick are one thing; route both through the same completion code, so a
+  // repeating task still gets its next copy.
+  let completed = input.completed
+  if (completed === undefined && input.work_status !== undefined) {
+    if (input.work_status === "completed") completed = true
+    else if (input.work_status !== "cancelled" && cur.completed_at) completed = false
+  }
   const patch: Record<string, unknown> = { ...timing }
-  for (const k of ["title", "notes", "location", "time_zone", "rrule", "exdates", "color", "starred", "position", "source_item_id", "external_id", "parent_id"] as const) {
+  for (const k of ["title", "notes", "location", "time_zone", "rrule", "exdates", "color", "starred", "position", "source_item_id", "external_id", "parent_id", "startup_id", "project_id", "work_status", "priority", "planned_start", "labels"] as const) {
     if (input[k] !== undefined) patch[k] = input[k]
   }
   if (input.reminders !== undefined) patch.reminders = [...new Set(input.reminders)].sort((a, b) => a - b)
   if (input.list_id !== undefined || input.kind !== undefined) patch.list_id = listFor(lists, kind, input.list_id !== undefined ? input.list_id : cur.list_id)
   if (kind === "event") patch.parent_id = null
+  let moved = false
+  if (kind === "task" && (input.startup_id !== undefined || input.project_id !== undefined)) {
+    const next = input.project_id ? await startupOf(db, input) : input.startup_id !== undefined ? input.startup_id : (cur.startup_id ?? null)
+    moved = next !== (cur.startup_id ?? null)
+    if (moved && input.list_id === undefined) patch.list_id = await listAfterMove(db, cur, next, lists)
+  }
   if (!timing.start_at && !timing.start_date) patch.rrule = null
   if (input.deleted === false) patch.deleted_at = null
   if (input.deleted === true) patch.deleted_at = new Date().toISOString()
 
   let nextRow: Record<string, unknown> | null = null
-  if (input.completed !== undefined) {
-    patch.completed_at = input.completed ? (cur.completed_at ?? new Date().toISOString()) : null
+  if (input.work_status === "cancelled") {
+    patch.rrule = null
+    patch.exdates = []
+  }
+  if (completed !== undefined) {
+    patch.completed_at = completed ? (cur.completed_at ?? new Date().toISOString()) : null
     const rule = (patch.rrule !== undefined ? patch.rrule : cur.rrule) as string | null
-    if (input.completed && !cur.completed_at && kind === "task" && rule) {
+    if (completed && !cur.completed_at && kind === "task" && rule) {
       const n = nextAfterCurrent({ ...cur, ...timing, rrule: rule, time_zone: (patch.time_zone as string | null | undefined) ?? cur.time_zone }, "UTC")
       if (n) {
         nextRow = {
@@ -262,6 +378,10 @@ export async function patchEntry(
           starred: (patch.starred as boolean | undefined) ?? cur.starred,
           position: cur.position,
           source_item_id: cur.source_item_id,
+          startup_id: patch.startup_id !== undefined ? patch.startup_id : cur.startup_id,
+          project_id: patch.project_id !== undefined ? patch.project_id : cur.project_id,
+          priority: patch.priority !== undefined ? patch.priority : cur.priority,
+          labels: (patch.labels as string[] | undefined) ?? cur.labels ?? [],
         }
       }
       // The finished one no longer repeats; the copy carries the rule on.
@@ -289,6 +409,15 @@ export async function patchEntry(
       throw fromDb(r.error)
     }
     next = r.data as unknown as Row
+  }
+  // Subtasks follow their parent to another startup or project.
+  if (kind === "task" && (moved || (input.project_id !== undefined && input.project_id !== (cur.project_id ?? null)))) {
+    const row = data as unknown as Row
+    const { error: me } = await db
+      .from("planner_entries")
+      .update({ startup_id: row.startup_id ?? null, project_id: row.project_id ?? null, list_id: row.list_id })
+      .eq("parent_id", id)
+    if (me) throw fromDb(me)
   }
   // Removing a task removes its subtasks with it (and restoring brings them back).
   if (input.deleted !== undefined && kind === "task") {

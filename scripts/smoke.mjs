@@ -2,8 +2,8 @@
 /**
  * Production smoke test: a temporary account goes through capture, link preview, file upload, typo search, sync,
  * a share link (open, then revoke), calendar and tasks (quick add, repeats, reminders, import, secret feed, export,
- * profile preferences), and finally deletes itself with all its data (which also checks deleting an account that
- * has planner rows).
+ * profile preferences), Startup HQ (startup, project task, customer, money, linked capture, overview, search, bin),
+ * and finally deletes itself with all its data (which also checks deleting an account that has planner and HQ rows).
  * Env: APP_URL, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY (to create the temporary user).
  */
 const { APP_URL, SUPABASE_URL: SB, SUPABASE_PUBLISHABLE_KEY: PUB, SUPABASE_SECRET_KEY: SEC } = process.env
@@ -88,6 +88,34 @@ try {
   check("planner: .ics feed", ics.includes("BEGIN:VCALENDAR") && ics.includes("SUMMARY:Dentist"))
   const prefs = await api("PATCH", "/v1/me", { planner: { week_start: 0 } })
   check("profile: planner preferences saved", prefs.body?.user?.planner?.week_start === 0)
+  // ---- Startup HQ
+  const made = await api("POST", "/v1/hq/startups", { name: "Smoke venture" })
+  const sid = made.body?.record?.id
+  check("hq: startup starts as an idea, not started", made.status === 201 && made.body.record.stage === "idea" && made.body.record.status === "not_started", String(made.status))
+  const project = await api("POST", "/v1/hq/projects", { startup_id: sid, name: "Smoke project" })
+  const work = await api("POST", "/v1/planner/entries", { kind: "task", title: "Smoke pilot offer", startup_id: sid, project_id: project.body?.record?.id, priority: "high" })
+  const inLists = (await api("GET", "/v1/planner/lists")).body?.lists ?? []
+  check("hq: task is a planner task in the startup's own list", work.body?.entry?.work_status === "todo" && inLists.some((l) => l.id === work.body.entry.list_id && l.name === "Smoke venture"), String(work.status))
+  const ticked = await api("PATCH", `/v1/planner/entries/${work.body?.entry?.id}`, { completed: true })
+  check("hq: ticking the task completes it", ticked.body?.entry?.work_status === "completed", ticked.body?.entry?.work_status ?? String(ticked.status))
+  const customer = await api("POST", "/v1/hq/customers", { startup_id: sid, name: "Smoke customer" })
+  await api("POST", "/v1/hq/interactions", { customer_id: customer.body?.record?.id, summary: "Smoke call" })
+  const after = await api("GET", `/v1/hq/customers/${customer.body?.record?.id}`)
+  check("hq: conversation updates the customer", Boolean(after.body?.record?.last_interaction_at))
+  const money = await api("POST", "/v1/hq/finance", { startup_id: sid, kind: "revenue", amount: 100 })
+  const linked = await api("POST", "/v1/hq/links", { item_id: id, startup_id: sid })
+  check("hq: money in rupees and a linked capture", money.body?.record?.currency === "INR" && linked.body?.link?.startup_id === sid, `${money.status}/${linked.status}`)
+  const over = await api("GET", "/v1/hq/overview?tz=Asia/Kolkata")
+  check("hq: overview counts", over.body?.overview?.startups?.total === 1 && over.body.overview.customers.total === 1 && over.body.overview.money[0]?.revenue === 100, String(over.status))
+  const found = await api("GET", "/v1/hq/search?q=Smoke%20venture")
+  check("hq: search", found.body?.results?.length > 0, String(found.status))
+  check("hq: field description for the phone", Boolean((await api("GET", "/v1/hq/schema")).body?.resources?.startups))
+  check("hq: signed-out request refused", (await fetch(`${B}/v1/hq/startups`)).status === 401)
+  await api("DELETE", `/v1/hq/startups/${sid}`)
+  const gone = await api("GET", "/v1/hq/customers")
+  const back = await api("PATCH", `/v1/hq/startups/${sid}`, { deleted: false })
+  const returned = await api("GET", "/v1/hq/customers")
+  check("hq: binning a startup takes its records, restore brings them back", gone.body?.records?.length === 0 && back.status === 200 && returned.body?.records?.length === 1, `${gone.body?.records?.length}/${returned.body?.records?.length}`)
 } catch (e) {
   check("unexpected error", false, e instanceof Error ? e.message : String(e))
 } finally {

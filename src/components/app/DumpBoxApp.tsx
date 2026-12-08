@@ -25,9 +25,10 @@ import { TasksView } from "../planner/TasksView"
 import { EmailSettings } from "../email/EmailSettings"
 import { TrackerSettings } from "../tracker/TrackerSettings"
 import { TrackerView } from "../tracker/TrackerView"
+import { HqView } from "../hq/HqView"
 import { EmailView } from "../email/EmailView"
 
-type Panel = "feed" | "search" | "collections" | "settings" | "calendar" | "tasks" | "email" | "applications"
+type Panel = "feed" | "search" | "collections" | "settings" | "calendar" | "tasks" | "email" | "applications" | "hq"
 const PANEL_KEY = "dumpbox.panel"
 type Local = { item: Item; state: PendingState; error?: string; files?: File[] }
 type DialogState =
@@ -123,7 +124,9 @@ export function DumpBoxApp() {
   useEffect(() => {
     try {
       const p = localStorage.getItem(PANEL_KEY)
-      if (p === "calendar" || p === "tasks" || p === "email" || p === "applications") setPanel(p)
+      // A link or bookmark into Startup HQ wins over the panel that was open last.
+      if (new URLSearchParams(window.location.search).has("hq")) setPanel("hq")
+      else if (p === "calendar" || p === "tasks" || p === "email" || p === "applications" || p === "hq") setPanel(p)
     } catch {
       // ignore
     }
@@ -691,6 +694,7 @@ export function DumpBoxApp() {
         {navButton("Tasks", panel === "tasks", () => { setPanel("tasks"); setNavOpen(false) }, <Icon.task />, planner.entries.filter((e) => e.kind === "task" && !e.completed_at && !e.parent_id).length || undefined)}
         {navButton("Email", panel === "email", () => { setPanel("email"); setNavOpen(false) }, <Icon.mail />)}
         {navButton("Applications", panel === "applications", () => { setPanel("applications"); setNavOpen(false) }, <Icon.briefcase />)}
+        {navButton("Startup HQ", panel === "hq", () => { setPanel("hq"); setNavOpen(false) }, <Icon.rocket />)}
         {navButton("Pinned", isView({ kind: "pinned" }), () => go({ kind: "pinned" }), <Icon.pin />)}
         {navButton("Starred", isView({ kind: "starred" }), () => go({ kind: "starred" }), <Icon.star />)}
       </div>
@@ -737,7 +741,7 @@ export function DumpBoxApp() {
   )
 
   const title =
-    panel === "feed" ? viewTitle(view) : panel === "search" ? "Search" : panel === "collections" ? "Collections & tags" : panel === "calendar" ? "Calendar" : panel === "tasks" ? "Tasks" : panel === "email" ? "Email" : panel === "applications" ? "Applications" : "Settings"
+    panel === "feed" ? viewTitle(view) : panel === "search" ? "Search" : panel === "collections" ? "Collections & tags" : panel === "calendar" ? "Calendar" : panel === "tasks" ? "Tasks" : panel === "email" ? "Email" : panel === "applications" ? "Applications" : panel === "hq" ? "Startup HQ" : "Settings"
   const emptyText =
     view.kind === "trash" ? "Trash is empty. Deleted items stay here for 30 days." : view.kind === "archived" ? "Nothing archived." : view.kind === "feed" ? "Your DumpBox is empty. Type below, paste a link, or drop a file to start." : "Nothing here yet."
 
@@ -814,11 +818,12 @@ export function DumpBoxApp() {
         ) : null}
 
         {/* In the feed the scroll box itself is column-reverse, so it opens at the newest item and stays there, like a chat. */}
-        <div className={`min-h-0 flex-1 scroll-thin ${panel === "calendar" || panel === "tasks" || panel === "email" || panel === "applications" ? "overflow-hidden" : "overflow-y-auto"} ${panel === "feed" ? "flex flex-col-reverse" : ""}`}>
+        <div className={`min-h-0 flex-1 scroll-thin ${panel === "calendar" || panel === "tasks" || panel === "email" || panel === "applications" || panel === "hq" ? "overflow-hidden" : "overflow-y-auto"} ${panel === "feed" ? "flex flex-col-reverse" : ""}`}>
           {panel === "calendar" ? <CalendarView planner={planner} onOpen={setEditor} /> : null}
           {panel === "tasks" ? <TasksView planner={planner} onOpen={setEditor} /> : null}
           {panel === "email" ? <EmailView planner={planner} notify={notify} onSetup={openEmailSettings} /> : null}
           {panel === "applications" ? <TrackerView notify={notify} onSetup={openTrackerSettings} /> : null}
+          {panel === "hq" ? <HqView planner={planner} notify={notify} openEditor={setEditor} openCalendar={() => setPanel("calendar")} /> : null}
           {panel === "feed" ? (
             <div className="flex flex-col-reverse gap-3 px-3 py-4 pl-12 md:px-6 md:pl-16">
               {feedRows}
@@ -1040,7 +1045,7 @@ export function DumpBoxApp() {
       {dialog?.kind === "rename" ? <RenameDialog title={dialog.title} value={dialog.value} onClose={() => setDialog(null)} onSave={dialog.run} notify={notify} /> : null}
       {dialog?.kind === "delete-account" ? <DeleteAccountDialog onClose={() => setDialog(null)} onDeleted={signOut} /> : null}
 
-      {editor ? <EntryEditor key={editor.entry?.id ?? "new"} target={editor} planner={planner} onClose={() => setEditor(null)} /> : null}
+      {editor ? <EntryEditor key={editor.entry?.id ?? "new"} target={editor} planner={planner} notify={notify} onClose={() => setEditor(null)} /> : null}
       {importOpen ? <ImportDialog planner={planner} onClose={() => setImportOpen(false)} /> : null}
 
       <Toasts toasts={toasts} dismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />

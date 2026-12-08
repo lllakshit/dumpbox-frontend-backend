@@ -42,11 +42,18 @@ export type Entry = {
   version: number
   created_at: string
   updated_at: string
+  /** Startup HQ: set on tasks that belong to a startup. */
+  startup_id?: string | null
+  project_id?: string | null
+  work_status?: string | null
+  priority?: string | null
+  planned_start?: string | null
+  labels?: string[]
 }
 
 /** Columns read for an entry (everything except user_id). */
 export const ENTRY_COLUMNS =
-  "id,kind,list_id,parent_id,title,notes,location,all_day,start_at,end_at,start_date,end_date,time_zone,rrule,exdates,reminders,color,completed_at,starred,position,source_item_id,external_id,deleted_at,version,created_at,updated_at"
+  "id,kind,list_id,parent_id,title,notes,location,all_day,start_at,end_at,start_date,end_date,time_zone,rrule,exdates,reminders,color,completed_at,starred,position,source_item_id,external_id,deleted_at,version,created_at,updated_at,startup_id,project_id,work_status,priority,planned_start,labels"
 export const LIST_COLUMNS = "id,kind,name,color,is_default,hidden,position,version,created_at,updated_at"
 
 /** Planner preferences, kept in the account's profile. */
