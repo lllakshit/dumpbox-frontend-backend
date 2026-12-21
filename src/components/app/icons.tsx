@@ -49,5 +49,7 @@ export const Icon = {
   external: (p: SVGProps<SVGSVGElement>) => <I {...p}><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6" /></I>,
   briefcase: (p: SVGProps<SVGSVGElement>) => <I {...p}><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 12h18" /></I>,
   back: (p: SVGProps<SVGSVGElement>) => <I {...p}><path d="M15 5 8 12l7 7" /></I>,
+  radar: (p: SVGProps<SVGSVGElement>) => <I {...p}><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><path d="M12 12 18.5 5.5" /><circle cx="12" cy="12" r="1" /></I>,
+  graph: (p: SVGProps<SVGSVGElement>) => <I {...p}><circle cx="6" cy="6" r="2.2" /><circle cx="18" cy="8" r="2.2" /><circle cx="9" cy="18" r="2.2" /><circle cx="17" cy="17" r="1.6" /><path d="M8 6.7 15.9 7.6M7 8 8.5 15.8M10.9 17.6l4.6-.4M17.6 10.2l-.4 5.2" /></I>,
   rocket: (p: SVGProps<SVGSVGElement>) => <I {...p}><path d="M5 15c-1.5 1-2 5-2 5s4-.5 5-2" /><path d="M9 15 6 12c2-5 6-9 14-9 0 8-4 12-9 14z" /><circle cx="14.5" cy="8.5" r="1.5" /></I>,
 }

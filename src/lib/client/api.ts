@@ -47,6 +47,7 @@ export async function call<T>(method: string, path: string, body?: unknown, auth
 export const api = {
   listItems: (query: string, cursor?: string | null) =>
     call<{ items: Item[]; next_cursor: string | null }>("GET", `/v1/items?${query}&limit=40${cursor ? `&cursor=${cursor}` : ""}`),
+  getItem: (id: string) => call<{ item: Item }>("GET", `/v1/items/${id}`),
   createItem: (body: Record<string, unknown>) => call<{ item: Item; created: boolean }>("POST", "/v1/items", body),
   updateItem: (id: string, body: Record<string, unknown>) => call<{ item: Item; merged: boolean }>("PATCH", `/v1/items/${id}`, body),
   trashItem: (id: string) => call<{ item: Item }>("DELETE", `/v1/items/${id}`),
