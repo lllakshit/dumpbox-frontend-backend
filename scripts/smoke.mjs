@@ -3,6 +3,7 @@
  * Production smoke test: a temporary account goes through capture, link preview, file upload, typo search, sync,
  * a share link (open, then revoke), calendar and tasks (quick add, repeats, reminders, import, secret feed, export,
  * profile preferences), Startup HQ (startup, project task, customer, money, linked capture, overview, search, bin),
+ * Agents (agent, runner-written update, approve, digest) and the graph ([[links]], spawned_from),
  * and finally deletes itself with all its data (which also checks deleting an account that has planner and HQ rows).
  * Env: APP_URL, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY (to create the temporary user).
  */
@@ -116,6 +117,38 @@ try {
   const back = await api("PATCH", `/v1/hq/startups/${sid}`, { deleted: false })
   const returned = await api("GET", "/v1/hq/customers")
   check("hq: binning a startup takes its records, restore brings them back", gone.body?.records?.length === 0 && back.status === 200 && returned.body?.records?.length === 1, `${gone.body?.records?.length}/${returned.body?.records?.length}`)
+
+  // Agents + graph. The update and suggestion are written the way the runner writes them (secret key), so no AI call.
+  const rest = async (table, row) =>
+    j(await fetch(`${SB}/rest/v1/${table}`, { method: "POST", headers: { apikey: SEC, Authorization: `Bearer ${SEC}`, "content-type": "application/json", Prefer: "return=representation" }, body: JSON.stringify(row) }))
+  const agent = await api("POST", "/v1/agents/jobs", { name: "Smoke agent", query_prompt: "Smoke test grants", schedule_cron: "0 7 * * *", timezone: "Asia/Kolkata" })
+  check("agents: create with a next run", agent.status === 201 && Boolean(agent.body?.job?.next_run_at), String(agent.status))
+  check("agents: refuses a schedule more often than hourly", (await api("POST", "/v1/agents/jobs", { name: "x", query_prompt: "abc", schedule_cron: "*/5 * * * *", timezone: "Asia/Kolkata" })).status === 400)
+  const jid = agent.body?.job?.id
+  const zero = "00000000-0000-0000-0000-000000000000"
+  const brief = await rest("agent_briefs", { job_id: jid, user_id: zero, title: "Smoke update", summary_md: "- Smoke grant opens", sources: [{ url: "https://example.org", title: "Example" }] })
+  const bid = brief.body?.[0]?.id
+  const prop = await rest("action_proposals", { brief_id: bid, user_id: zero, kind: "event", title: "Smoke deadline", payload: { date: "2030-01-15" } })
+  const pid = prop.body?.[0]?.id
+  const listed = await api("GET", "/v1/agents/briefs?unread=1")
+  check("agents: runner update shows with its suggestion", listed.body?.briefs?.[0]?.proposals?.length === 1, `${brief.status}/${prop.status}/${listed.status}`)
+  const approved = await api("POST", `/v1/agents/proposals/${pid}/approve`, { time: "10:30", time_zone: "Asia/Kolkata" })
+  check("agents: approve makes one calendar event", approved.status === 201 && approved.body?.entry?.start_at?.startsWith("2030-01-15T05:00"), approved.body?.entry?.start_at ?? String(approved.status))
+  const again = await api("POST", `/v1/agents/proposals/${pid}/approve`, {})
+  check("agents: approving twice is safe", again.status === 200 && again.body?.entry?.id === approved.body?.entry?.id)
+  const dg = await api("GET", "/v1/agents/digest?tz=Asia/Kolkata")
+  check("agents: digest counts", dg.status === 200 && dg.body?.unread_briefs === 1 && dg.body?.pending_proposals === 0, JSON.stringify({ u: dg.body?.unread_briefs, p: dg.body?.pending_proposals }))
+  await api("POST", "/v1/items", { type: "note", title: "Smoke linked note", body: "See [[Smoke graph note]] and [[Not written yet]]" })
+  await api("POST", "/v1/items", { type: "note", title: "Smoke graph note", body: "target" })
+  const g = await api("GET", "/v1/graph")
+  const nodes = g.body?.nodes ?? []
+  const links = g.body?.links ?? []
+  const ghost = nodes.find((n) => n.type === "ghost" && n.label === "Not written yet")
+  const spawned = links.some((l) => l.relation === "spawned_from" && l.target === `brief:${bid}`)
+  const mention = links.filter((l) => l.relation === "mentions").length
+  check("graph: [[links]], missing-note ghost and approved-from-update link", g.status === 200 && mention === 2 && Boolean(ghost) && spawned, `${g.status} mentions=${mention} ghost=${Boolean(ghost)} spawned=${spawned}`)
+  check("graph: signed-out request refused", (await fetch(`${B}/v1/graph`)).status === 401)
+  check("agents: delete", (await api("DELETE", `/v1/agents/jobs/${jid}`)).status === 204)
 } catch (e) {
   check("unexpected error", false, e instanceof Error ? e.message : String(e))
 } finally {
