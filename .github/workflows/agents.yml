@@ -1,0 +1,52 @@
+name: Agents
+
+# Runs DumpBox agents (scheduled web monitors) and writes the morning digest.
+#   - every 30 minutes: run agents whose time has come, or that were asked to "Run now" (max 10 per run);
+#   - 02:30 UTC (08:00 IST): write the morning digest;
+#   - on pull requests that change the agent code: a live check of the AI steps (no database).
+# The AI (Groq, secret GROQ_API_KEY) only gets each agent's instruction, its previous summary and public web pages.
+# Note: GitHub turns off scheduled workflows after 60 days without commits; re-enable from the Actions tab.
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "due, digest or check"
+        default: due
+        required: true
+  pull_request:
+    paths:
+      - "src/lib/agents/**"
+      - "scripts/agents/**"
+      - ".github/workflows/agents.yml"
+
+concurrency:
+  # The digest has its own group: a queued half-hourly run would otherwise cancel a waiting digest.
+  group: agents-${{ github.event_name == 'pull_request' && github.ref || (github.event.schedule == '30 2 * * *' || inputs.mode == 'digest') && 'digest' || 'main' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  agents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      NODE_OPTIONS: --disable-warning=MODULE_TYPELESS_PACKAGE_JSON
+      MODE: ${{ github.event_name == 'pull_request' && 'check' || github.event_name == 'workflow_dispatch' && inputs.mode || github.event.schedule == '30 2 * * *' && 'digest' || 'due' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Run (${{ env.MODE }})
+        run: node scripts/agents/run.mts "$MODE"
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ github.event_name != 'pull_request' && secrets.SUPABASE_SECRET_KEY || '' }}

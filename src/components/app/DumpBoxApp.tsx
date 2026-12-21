@@ -25,10 +25,12 @@ import { TasksView } from "../planner/TasksView"
 import { EmailSettings } from "../email/EmailSettings"
 import { TrackerSettings } from "../tracker/TrackerSettings"
 import { TrackerView } from "../tracker/TrackerView"
+import { AgentsView } from "../agents/AgentsView"
+import { GraphView } from "../graph/GraphView"
 import { HqView } from "../hq/HqView"
 import { EmailView } from "../email/EmailView"
 
-type Panel = "feed" | "search" | "collections" | "settings" | "calendar" | "tasks" | "email" | "applications" | "hq"
+type Panel = "feed" | "search" | "collections" | "settings" | "calendar" | "tasks" | "email" | "applications" | "hq" | "agents" | "graph"
 const PANEL_KEY = "dumpbox.panel"
 type Local = { item: Item; state: PendingState; error?: string; files?: File[] }
 type DialogState =
@@ -126,7 +128,7 @@ export function DumpBoxApp() {
       const p = localStorage.getItem(PANEL_KEY)
       // A link or bookmark into Startup HQ wins over the panel that was open last.
       if (new URLSearchParams(window.location.search).has("hq")) setPanel("hq")
-      else if (p === "calendar" || p === "tasks" || p === "email" || p === "applications" || p === "hq") setPanel(p)
+      else if (p === "calendar" || p === "tasks" || p === "email" || p === "applications" || p === "hq" || p === "agents" || p === "graph") setPanel(p)
     } catch {
       // ignore
     }
@@ -603,6 +605,18 @@ export function DumpBoxApp() {
   }, [])
   const openEmailSettings = useCallback(() => openSettingsAt("email-settings"), [openSettingsAt])
   const openTrackerSettings = useCallback(() => openSettingsAt("tracker-settings"), [openSettingsAt])
+  // The graph knows only ids; fetch the capture and open it in the editor.
+  const openItemById = useCallback(
+    async (id: string) => {
+      try {
+        const { item } = await api.getItem(id)
+        setDialog({ kind: "edit", item })
+      } catch (e) {
+        notify(e instanceof ApiFailure ? e.message : "Could not open that capture", "error")
+      }
+    },
+    [notify],
+  )
   const go = useCallback((v: View) => {
     setView(v)
     setPanel("feed")
@@ -695,6 +709,8 @@ export function DumpBoxApp() {
         {navButton("Email", panel === "email", () => { setPanel("email"); setNavOpen(false) }, <Icon.mail />)}
         {navButton("Applications", panel === "applications", () => { setPanel("applications"); setNavOpen(false) }, <Icon.briefcase />)}
         {navButton("Startup HQ", panel === "hq", () => { setPanel("hq"); setNavOpen(false) }, <Icon.rocket />)}
+        {navButton("Agents", panel === "agents", () => { setPanel("agents"); setNavOpen(false) }, <Icon.radar />)}
+        {navButton("Graph", panel === "graph", () => { setPanel("graph"); setNavOpen(false) }, <Icon.graph />)}
         {navButton("Pinned", isView({ kind: "pinned" }), () => go({ kind: "pinned" }), <Icon.pin />)}
         {navButton("Starred", isView({ kind: "starred" }), () => go({ kind: "starred" }), <Icon.star />)}
       </div>
@@ -741,7 +757,7 @@ export function DumpBoxApp() {
   )
 
   const title =
-    panel === "feed" ? viewTitle(view) : panel === "search" ? "Search" : panel === "collections" ? "Collections & tags" : panel === "calendar" ? "Calendar" : panel === "tasks" ? "Tasks" : panel === "email" ? "Email" : panel === "applications" ? "Applications" : panel === "hq" ? "Startup HQ" : "Settings"
+    panel === "feed" ? viewTitle(view) : panel === "search" ? "Search" : panel === "collections" ? "Collections & tags" : panel === "calendar" ? "Calendar" : panel === "tasks" ? "Tasks" : panel === "email" ? "Email" : panel === "applications" ? "Applications" : panel === "hq" ? "Startup HQ" : panel === "agents" ? "Agents" : panel === "graph" ? "Graph" : "Settings"
   const emptyText =
     view.kind === "trash" ? "Trash is empty. Deleted items stay here for 30 days." : view.kind === "archived" ? "Nothing archived." : view.kind === "feed" ? "Your DumpBox is empty. Type below, paste a link, or drop a file to start." : "Nothing here yet."
 
@@ -818,12 +834,28 @@ export function DumpBoxApp() {
         ) : null}
 
         {/* In the feed the scroll box itself is column-reverse, so it opens at the newest item and stays there, like a chat. */}
-        <div className={`min-h-0 flex-1 scroll-thin ${panel === "calendar" || panel === "tasks" || panel === "email" || panel === "applications" || panel === "hq" ? "overflow-hidden" : "overflow-y-auto"} ${panel === "feed" ? "flex flex-col-reverse" : ""}`}>
+        <div className={`min-h-0 flex-1 scroll-thin ${panel === "calendar" || panel === "tasks" || panel === "email" || panel === "applications" || panel === "hq" || panel === "agents" || panel === "graph" ? "overflow-hidden" : "overflow-y-auto"} ${panel === "feed" ? "flex flex-col-reverse" : ""}`}>
           {panel === "calendar" ? <CalendarView planner={planner} onOpen={setEditor} /> : null}
           {panel === "tasks" ? <TasksView planner={planner} onOpen={setEditor} /> : null}
           {panel === "email" ? <EmailView planner={planner} notify={notify} onSetup={openEmailSettings} /> : null}
           {panel === "applications" ? <TrackerView notify={notify} onSetup={openTrackerSettings} /> : null}
           {panel === "hq" ? <HqView planner={planner} notify={notify} openEditor={setEditor} openCalendar={() => setPanel("calendar")} /> : null}
+          {panel === "agents" ? <AgentsView planner={planner} notify={notify} openCalendar={() => setPanel("calendar")} openTasks={() => setPanel("tasks")} /> : null}
+          {panel === "graph" ? (
+            <GraphView
+              planner={planner}
+              notify={notify}
+              openItem={openItemById}
+              openTag={(id, name) => go({ kind: "tag", id, name })}
+              openEntry={(id) => {
+                const entry = planner.all.get(id)
+                if (entry) setEditor({ entry })
+                else notify("That entry is not on this device yet. Try again in a moment.", "error")
+              }}
+              openAgents={() => setPanel("agents")}
+              openCalendar={() => setPanel("calendar")}
+            />
+          ) : null}
           {panel === "feed" ? (
             <div className="flex flex-col-reverse gap-3 px-3 py-4 pl-12 md:px-6 md:pl-16">
               {feedRows}

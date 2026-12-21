@@ -58,6 +58,61 @@ export const openapi = {
         responses: { 200: json({ type: "object" }), ...errors },
       },
     },
+    "/v1/agents/jobs": {
+      get: { tags: ["Agents"], summary: "List agents (scheduled web monitors)", responses: { 200: json({ type: "object" }), ...errors } },
+      post: {
+        tags: ["Agents"],
+        summary: "Create an agent (at most 20). Only query_prompt is ever sent to the AI.",
+        requestBody: body({ type: "object", required: ["name", "query_prompt"], properties: { name: { type: "string" }, query_prompt: { type: "string", maxLength: 2000 }, schedule_cron: { type: "string", default: "0 7 * * *" }, timezone: { type: "string", default: "Asia/Kolkata" }, is_active: { type: "boolean" } } }),
+        responses: { 201: json({ type: "object" }, "Created"), ...errors },
+      },
+    },
+    "/v1/agents/jobs/{id}": {
+      parameters: [idParam()],
+      get: { tags: ["Agents"], summary: "One agent", responses: { 200: json({ type: "object" }), ...errors } },
+      patch: { tags: ["Agents"], summary: "Edit, pause/resume, or reset_summary", requestBody: body({ type: "object" }), responses: { 200: json({ type: "object" }), 409: err, ...errors } },
+      delete: { tags: ["Agents"], summary: "Delete the agent with its runs, updates and pending suggestions", responses: { 204: { description: "Deleted" }, ...errors } },
+    },
+    "/v1/agents/jobs/{id}/runs": {
+      parameters: [idParam()],
+      get: { tags: ["Agents"], summary: "Last 50 runs (quiet, updated, failed)", responses: { 200: json({ type: "object" }), ...errors } },
+    },
+    "/v1/agents/jobs/{id}/run": {
+      parameters: [idParam()],
+      post: { tags: ["Agents"], summary: "Run now (picked up within ~30 minutes)", responses: { 202: json({ type: "object" }, "Requested"), ...errors } },
+    },
+    "/v1/agents/briefs": {
+      get: { tags: ["Agents"], summary: "Updates from agents, with their suggestions", parameters: ["unread", "job_id"].map((name) => ({ name, in: "query", schema: { type: "string" } })), responses: { 200: json({ type: "object" }), ...errors } },
+      patch: { tags: ["Agents"], summary: "Mark every update read or unread", requestBody: body({ type: "object", required: ["is_read"] }), responses: { 200: json({ type: "object" }), ...errors } },
+    },
+    "/v1/agents/briefs/{id}": {
+      parameters: [idParam()],
+      patch: { tags: ["Agents"], summary: "Mark an update read or unread", requestBody: body({ type: "object", required: ["is_read"] }), responses: { 200: json({ type: "object" }), ...errors } },
+      delete: { tags: ["Agents"], summary: "Delete an update (tasks already made stay)", responses: { 204: { description: "Deleted" }, ...errors } },
+    },
+    "/v1/agents/proposals": {
+      get: { tags: ["Agents"], summary: "Suggested tasks and events", parameters: [{ name: "status", in: "query", schema: { type: "string", enum: ["pending", "approved", "dismissed"] } }], responses: { 200: json({ type: "object" }), ...errors } },
+    },
+    "/v1/agents/proposals/{id}/approve": {
+      parameters: [idParam()],
+      post: { tags: ["Agents"], summary: "Add the suggestion to the planner (idempotent). Optional edits: kind, title, date, time, list_id, time_zone", requestBody: body({ type: "object" }), responses: { 200: json({ type: "object" }, "Already approved"), 201: json({ type: "object" }, "Added"), 409: err, ...errors } },
+    },
+    "/v1/agents/proposals/{id}/dismiss": {
+      parameters: [idParam()],
+      post: { tags: ["Agents"], summary: "Dismiss the suggestion", responses: { 200: json({ type: "object" }), 409: err, ...errors } },
+    },
+    "/v1/agents/digest": {
+      get: { tags: ["Agents"], summary: "This morning's digest and live counts", parameters: [{ name: "tz", in: "query", schema: { type: "string" } }], responses: { 200: json({ type: "object" }), ...errors } },
+      post: { tags: ["Agents"], summary: "Mark the digest seen", requestBody: body({ type: "object", required: ["id"] }), responses: { 200: json({ type: "object" }), ...errors } },
+    },
+    "/v1/graph": {
+      get: {
+        tags: ["Graph"],
+        summary: "Nodes and links for the graph view (no AI involved)",
+        parameters: [{ name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 3000, default: 1500 } }],
+        responses: { 200: json({ type: "object", properties: { nodes: { type: "array" }, links: { type: "array" }, truncated: { type: "boolean" } } }), ...errors },
+      },
+    },
     "/v1/hq/links": {
       get: {
         tags: ["Startup HQ"],
